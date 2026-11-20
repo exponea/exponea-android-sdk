@@ -71,7 +71,7 @@ The SDK sends the customer token in `Bearer <value>` format. Currently, the SDK 
 * `POST /webxp/projects/<projectToken>/appinbox/fetch` for fetching of AppInbox data
 * `POST /webxp/projects/<projectToken>/appinbox/markasread` for marking of AppInbox message as read
 
-Developers can enable customer token authorization by setting the `advancedAuthEnabled` [configuration](configuration.md) parameter to `true` when [initializing the SDK](setup.md#initialize-the-sdk):
+Developers can enable customer token authorization by setting the `advancedAuthEnabled` [configuration](https://documentation.bloomreach.com/engagement/docs/android-sdk-configuration) parameter to `true` when [initializing the SDK](https://documentation.bloomreach.com/engagement/docs/android-sdk-setup#initialize-the-sdk):
 
 ```kotlin
 class App : Application() {

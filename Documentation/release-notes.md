@@ -502,7 +502,7 @@ content:
 ## Release Notes for 3.0.3
 #### March 03, 2022
 * Features
-  * Callback for reacting on in-app message action clicks - check [In-app messages documentation](./IN_APP_MESSAGES.md) 
+  * Callback for reacting on in-app message action clicks - check [In-app messages documentation](https://documentation.bloomreach.com/engagement/docs/android-sdk-in-app-messages) 
 
 ## Release Notes for 3.0.2
 #### February 04, 2022
@@ -611,7 +611,7 @@ content:
 #### August 07, 2020
 * Features
   * Support for new in-app message delay and timeout fields soon to be available in Exponea web app.
-  * Troubleshooting guide for [In-app messages](IN_APP_MESSAGES.md).
+  * Troubleshooting guide for [In-app messages](https://documentation.bloomreach.com/engagement/docs/android-sdk-in-app-messages).
 * Bug Fixes
   * Fixed: Opening a deeplink that couldn't be handled inside in-app message would cause the application to crash. Now, an error is logged.
   * Fixed: In-app message text was not correctly centered.
@@ -646,11 +646,11 @@ content:
 ## Release Notes for 2.7.2
 #### April 09, 2020
 * Features
-  * Switching projects in `anonymize()` method. If you need to switch projects, you can use `anonymize()` method to create a new customer and start fresh tracking into a new project. Please see [ANONYMIZE.md](./ANONYMIZE.md) for more information.
+  * Switching projects in `anonymize()` method. If you need to switch projects, you can use `anonymize()` method to create a new customer and start fresh tracking into a new project. Please see [ANONYMIZE.md](https://documentation.bloomreach.com/engagement/docs/android-sdk-tracking#anonymize) for more information.
 * Bug Fixes
   * Fixed: When the app was opened from a push notifications, in-app messages would not initialize properly and would not show until the app is restarted.
   * Fixed: When the SDK was initialized with the application context instead of the activity context, in-app messages would not show properly.
-  * Fixed: Tracking to multiple projects. It now requires both project token and authorization token. Please see [PROJECT_MAPPING.md](./PROJECT_MAPPING.md).
+  * Fixed: Tracking to multiple projects. It now requires both project token and authorization token. Please see [PROJECT_MAPPING.md](https://documentation.bloomreach.com/engagement/docs/android-sdk-configuration).
 
 
 ## Release Notes for 2.7.1
@@ -679,10 +679,10 @@ content:
 ## Release Notes for 2.6.2
 #### January 10, 2020
 * Bug Fixes
-  * Fixed: Fetch recommendations functionality was reimplemented, it was incorrectly removed at one point. (see [FETCH.md](./FETCH.md))
+  * Fixed: Fetch recommendations functionality was reimplemented, it was incorrectly removed at one point. (see [FETCH.md](https://documentation.bloomreach.com/engagement/docs/android-sdk-fetch-data#fetch-recommendations))
   * Fixed: Thread safety problem in crash reporting that caused the application to crash (it would still report the crash itself).
   * Fixed: Issue with serializing Infinity, -Infinity and NaN. Double and Float variables can hold these values, but they are not part of JSON standard and Exponea doesn't support them. These values will now be reported as string values, but should be avoided. Fixes [Issue #20](https://github.com/exponea/exponea-android-sdk/issues/20).
-  * Removed: Automatic payment tracking was broken and has been removed from the Exponea Android SDK. In case you're interested in this functionality let us know. Manual tracking is simplified - device properties are now automatically added. (see [PAYMENT.md](./PAYMENT.md))
+  * Removed: Automatic payment tracking was broken and has been removed from the Exponea Android SDK. In case you're interested in this functionality let us know. Manual tracking is simplified - device properties are now automatically added. (see [PAYMENT.md](https://documentation.bloomreach.com/engagement/docs/android-sdk-tracking#payments))
 
 ## Release Notes for 2.6.1
 #### December 20, 2019
@@ -711,7 +711,7 @@ content:
 ### 2.4.0
 #### September 30, 2019
 * Features
-    * [App links](./APP_LINKS.md): SDK can now track app opens from App Link. Sessions that are started from App Link contain campaign data.
+    * [App links](https://documentation.bloomreach.com/engagement/docs/android-sdk-app-links): SDK can now track app opens from App Link. Sessions that are started from App Link contain campaign data.
 * Bug Fixes
     * Exponea SDK can only be initialized once. Subsequent calls to `Exponea.init` are ignored. Multiple instances of SDK cause sessions to be tracked twice.
 
@@ -728,7 +728,7 @@ content:
 * Added option to specify default properties to be tracked with all events
 
 ### 2.3.0
-* Added option to fetch consent cateogires (see [FETCH.md](./FETCH.md))
+* Added option to fetch consent cateogires (see [FETCH.md](https://documentation.bloomreach.com/engagement/docs/android-sdk-fetch-data#fetch-consent-categories))
 
 ### 2.2.7
 * Make push notifications valid when they have a title or a message
@@ -755,7 +755,7 @@ content:
 
 ### 2.2.0
 * Fix for crash with billing client 1.2 dependency 
-	- **It is now required to provide a list of SKUs of in app purchases you wish to track. Please see [this document](./PAYMENT.md) for information about how to set this up.**
+	- **It is now required to provide a list of SKUs of in app purchases you wish to track. Please see [this document](https://documentation.bloomreach.com/engagement/docs/android-sdk-tracking#payments) for information about how to set this up.**
 
 ### 2.1.0
 * Advanced tracking for push-notification actions
@@ -816,7 +816,7 @@ content:
 
 ### 1.1.0
 
-* [Anonymize feature](./ANONYMIZE.md)
+* [Anonymize feature](https://documentation.bloomreach.com/engagement/docs/android-sdk-tracking#anonymize)
 * Dependencies update
 * Pass custom data to FCM manager
 * Fixed flushing behavior (Changed timestamp from milliseconds to seconds)

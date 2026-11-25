@@ -1,5 +1,12 @@
 package com.exponea.sdk.models
 
+/**
+ * Callback for [com.exponea.sdk.view.ContentBlockCarouselView] events.
+ *
+ * Callbacks are not guaranteed to be invoked on the main thread. In particular, [onMessagesChanged]
+ * and [onNoMessageFound] are invoked on a background thread after the carousel is reloaded.
+ * Switch to the main thread before touching any view from a callback.
+ */
 interface ContentBlockCarouselCallback {
 
     /**
@@ -23,11 +30,13 @@ interface ContentBlockCarouselCallback {
      * Triggered when a list of content blocks is reloaded.
      * Parameter 'count' is total number of content blocks available to user.
      * Parameter 'messages' is list of all content blocks.
+     * May be invoked on any thread (on a background thread after reload); switch to the main thread before updating UI.
      */
     fun onMessagesChanged(count: Int, messages: List<InAppContentBlock>)
 
     /**
      * Triggered when no content block has been found for a given placeholder.
+     * May be invoked on any thread (on a background thread after reload); switch to the main thread before updating UI.
      */
     fun onNoMessageFound(placeholderId: String)
 

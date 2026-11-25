@@ -1,5 +1,7 @@
 package com.exponea.example.contentblocks
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.exponea.sdk.models.ContentBlockCarouselCallback
 import com.exponea.sdk.models.InAppContentBlock
@@ -8,6 +10,7 @@ import com.exponea.sdk.models.InAppContentBlockAction
 object CarouselCallbackFactory {
 
     private val tag = this::class.simpleName
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun createDefault(onStatusChanged: (String) -> Unit): ContentBlockCarouselCallback {
         return object : ContentBlockCarouselCallback {
@@ -23,14 +26,15 @@ object CarouselCallbackFactory {
                 contentBlock: InAppContentBlock,
                 index: Int,
                 count: Int
-            ) {
+            ) = runOnMain {
                 blockName = contentBlock.name
                 this.index = index
                 this.count = count
                 updateStatus(onStatusChanged)
             }
 
-            override fun onMessagesChanged(count: Int, messages: List<InAppContentBlock>) {
+            // SDK invokes this on a background thread after reload(); keep state and UI updates on main thread
+            override fun onMessagesChanged(count: Int, messages: List<InAppContentBlock>) = runOnMain {
                 if (count == 0) {
                     blockName = null
                     index = -1
@@ -39,7 +43,7 @@ object CarouselCallbackFactory {
                 updateStatus(onStatusChanged)
             }
 
-            override fun onNoMessageFound(placeholderId: String) {
+            override fun onNoMessageFound(placeholderId: String) = runOnMain {
                 onStatusChanged("Carousel $placeholderId is empty")
             }
 
@@ -72,6 +76,14 @@ object CarouselCallbackFactory {
                     }
                 )
             }
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
         }
     }
 }

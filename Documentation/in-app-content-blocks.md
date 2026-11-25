@@ -367,6 +367,10 @@ You can register a `behaviourCallback` to a carousel view instance to retrieve i
 
 The callback behavior object must implement `ContentBlockCarouselCallback`. 
 
+> ❗️
+>
+> Carousel callbacks are not guaranteed to run on the main thread. `onMessagesChanged` and `onNoMessageFound` are invoked on a background thread after the carousel reloads. Post any UI update from a callback to the main thread (for example with `Handler(Looper.getMainLooper()).post { ... }` or `activity.runOnUiThread { ... }`); updating a view directly throws `CalledFromWrongThreadException`.
+
 ```kotlin
 carouselView.behaviourCallback = object : ContentBlockCarouselCallback {
     // If overrideDefaultBehavior is set to true, default action will not be performed (deep link, universal link, etc.)
@@ -381,9 +385,12 @@ carouselView.behaviourCallback = object : ContentBlockCarouselCallback {
     override fun onMessagesChanged(count: Int, messages: List<InAppContentBlock>) {
         // This is triggered after 'reload' or if a content block is removed because interaction has been done
         // and message has to be shown until interaction.
+        // Invoked on a background thread after 'reload'; post UI updates to the main thread:
+        // Handler(Looper.getMainLooper()).post { statusView.text = "$count content blocks" }
     }
     override fun onNoMessageFound(placeholderId: String) {
         // This is triggered after `reload` when no content block has been found for a given placeholder.
+        // Invoked on a background thread; post UI updates to the main thread.
     }
     override fun onError(placeholderId: String, contentBlock: InAppContentBlock?, errorMessage: String) {
         // This is triggered when an error occurs while loading or showing of content block.

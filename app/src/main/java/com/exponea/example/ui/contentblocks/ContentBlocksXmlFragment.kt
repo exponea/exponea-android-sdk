@@ -1,6 +1,8 @@
 package com.exponea.example.ui.contentblocks
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -166,6 +168,7 @@ class ContentBlocksXmlFragment : Fragment() {
         override val overrideDefaultBehavior = false
         override val trackActions = true
 
+        private val mainHandler = Handler(Looper.getMainLooper())
         private var count = 0
         private var index = -1
         private var name: String? = null
@@ -175,14 +178,15 @@ class ContentBlocksXmlFragment : Fragment() {
             contentBlock: InAppContentBlock,
             index: Int,
             count: Int
-        ) {
+        ) = runOnMain {
             name = contentBlock.name
             this.index = index
             this.count = count
             updateStatus()
         }
 
-        override fun onMessagesChanged(count: Int, messages: List<InAppContentBlock>) {
+        // SDK invokes this on a background thread after reload(); views must be touched on main thread
+        override fun onMessagesChanged(count: Int, messages: List<InAppContentBlock>) = runOnMain {
             if (count == 0) {
                 name = null
                 index = -1
@@ -200,6 +204,14 @@ class ContentBlocksXmlFragment : Fragment() {
             action: InAppContentBlockAction
         ) = Unit
         override fun onHeightUpdate(placeholderId: String, height: Int) = Unit
+
+        private fun runOnMain(block: () -> Unit) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                block()
+            } else {
+                mainHandler.post(block)
+            }
+        }
 
         private fun updateStatus() {
             _binding?.cbCarouselStatus?.text = if (count == 0) {

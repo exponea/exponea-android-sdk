@@ -240,6 +240,18 @@ You can also use the `anonymize` method to switch to a different integration con
 >
 > The typical example where you do not want anonymous traffic is a `StreamConfig` integration with an [SDK auth token (JWT)](https://documentation.bloomreach.com/engagement/docs/android-sdk-authorization#sdk-auth-token-authorization) on a {user.dh} event stream configured with [signed-only permissions](https://documentation.bloomreach.com/data-hub/docs/set-up-event-stream-security-and-permissions#configure-permissions).
 
+> 📘 **Choose between `anonymize()` and `stopIntegration()` → `init()`**
+>
+> | Scenario | Recommended method | Reason |
+> | --- | --- | --- |
+> | The user signs out and may sign back in as a different user. | `anonymize()` | Creates a new anonymous profile. In Stream mode with a JWT, pending events are sent before local data is cleared. |
+> | The user revokes personalized consent but keeps marketing consent. | `stopIntegration()`, then `init()` in the `onStopped` callback | Tries to send pending events to the current profile, removes all local data, and restarts the SDK for anonymous marketing tracking. No old customer identifiers carry over. |
+> | The user revokes all tracking consent. | `stopIntegration()` (don't re-initialize) | Tries to send remaining events to the current profile, then stops all tracking and removes all local data. |
+>
+> If your General Data Protection Regulation (GDPR) requirements require a clean break between the old and new profile, use `stopIntegration()` followed by `init()`. See [Re-initialize the SDK after GDPR consent revocation](#re-initialize-the-sdk-after-gdpr-consent-revocation) for the full flow.
+> 
+> `anonymize()` sends pending events before it clears local data only in Stream mode, and only if a JWT or an auth callback is set. In Project mode, or in Stream mode without a JWT, the events stay in the queue. The SDK sends them later with the customer identifiers they were tracked with. If the flush fails in Stream mode, for example because the device is offline, the SDK sends the events without a JWT. A stream with signed-only permissions rejects them. `stopIntegration()` sends pending events to the current profile first and then removes all local data.
+
 #### Examples
 
 ```kotlin
@@ -564,7 +576,7 @@ The customer may also revoke all tracking consent later, after the SDK is fully 
 >
 > `stopIntegration()` can only be called when the SDK **is initialized and running**. If the SDK is not initialized, the call is ignored and an error is logged. To clear locally stored data when the SDK is not running, use [clearLocalCustomerData](#clear-local-customer-data) instead.
 
-Use the `stopIntegration()` method to stop the SDK if it is already running. The SDK will flush all pending data to the server and then delete all information stored locally.
+Use the `stopIntegration()` method to stop the SDK if it is already running. The SDK tries to send all pending data to the server and then deletes all information stored locally. If sending fails, for example because the device is offline, the SDK still deletes all local data. Events that weren't sent are lost.
 
 Invoking this method will cause the SDK to:
 
@@ -669,15 +681,21 @@ Exponea.inAppMessageActionCallback = object : InAppMessageCallback {
 
 #### Stop the SDK but upload tracked data
 
-The `stopIntegration()` method automatically flushes all cached data (such as sessions, events, and customer properties) to the server before clearing local storage. No manual flush is needed.
+The `stopIntegration()` method tries to send all cached data (such as sessions, events, and customer properties) to the server before clearing local storage. If sending fails, for example because the device is offline, the SDK still clears local storage. Events that weren't sent are lost.
 
-If you need to wait for the flush and teardown to complete before proceeding, use the `onStopped` callback:
+If you must make sure the data is sent before stopping, call `Exponea.flushData` first. Check that the result is a success, and then call `stopIntegration()`:
 
 ```kotlin
-Exponea.stopIntegration {
-    // SDK is now fully stopped and all data cleared
+Exponea.flushData { result ->
+    if (result.isSuccess) {
+        Exponea.stopIntegration {
+            // SDK is now fully stopped and all data cleared
+        }
+    }
 }
 ```
+
+The `onStopped` callback only confirms that the stop process is complete, not that the data was sent.
 
 #### Wipe all locally stored data without uploading
 
@@ -714,6 +732,51 @@ Exponea.stopIntegration()
 ```
 
 This results in the SDK flushing all pending events to the server, stopping all internal processes (such as session tracking and push notifications handling), and removing all locally stored data. You can use the `onStopped` callback to confirm the process is complete.
+
+#### Re-initialize the SDK after GDPR consent revocation
+
+A customer may revoke personalized consent but keep marketing consent, for example to still receive non-personalized push notifications. In this case, your app must:
+
+* Try to send remaining events to the current profile, then clear all local data.
+* Invalidate the push notification token on the old profile.
+* Start a fresh SDK session for anonymous marketing-level tracking.
+
+`anonymize()` isn't sufficient for this scenario because it doesn't always send pending events first. It does so only in Stream mode with a JWT or an auth callback. Otherwise, the events stay in the queue and the SDK sends them later with the customer identifiers they were tracked with. Instead, use `stopIntegration()`. It tries to send events to the current profile before removing local data, so re-initialization starts clean.
+
+Use `stopIntegration()` followed by `init()`:
+
+```kotlin
+// Stop the SDK (tries to send pending events to the current profile, then removes all local data).
+// Use the onStopped callback to ensure init() runs only after the stop completes.
+Exponea.stopIntegration {
+    // Check if the customer still has marketing consent
+    if (userHasMarketingConsent) {
+        // Re-initialize the SDK for anonymous tracking
+        Exponea.init(context, configuration)
+
+        // Re-track the push token
+        Exponea.trackPushToken("value-of-push-token")
+        // or, for Huawei:
+        // Exponea.trackHmsPushToken("value-of-push-token")
+    }
+}
+```
+
+This flow:
+
+* Tries to send pending events to the current (old) customer profile before removing local data.
+* Removes all local data, including the cached push token, In-app messages, In-app content blocks, segmentation data, App Inbox messages, and configuration.
+* Generates a new `device_id` and `cookie` on re-initialization.
+* Re-registers the push token on the new anonymous profile.
+* Delays `init()` until the flush and cleanup complete, because you call it inside the `onStopped` callback.
+
+> 📘 **The flush is best effort**
+>
+> If the flush fails, for example because the device is offline, `stopIntegration()` still removes all local data. The SDK drops any pending events that weren't sent.
+
+On Android, `stopIntegration()` clears the locally stored push token. After re-initializing the SDK, call `trackPushToken()` or `trackHmsPushToken()` again with the token your app already holds. For details, see [Re-tracking the push token after stopIntegration()](#re-tracking-the-push-token-after-stopintegration).
+
+If a silent push notification triggers this flow, call `stopIntegration()` with the `onStopped` callback in the silent push handler. Then call `init()` inside the callback, based on the customer's current consent status.
 
 #### Customer denies tracking consent
 

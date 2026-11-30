@@ -2,10 +2,7 @@ package com.exponea.sdk.services
 
 import android.content.Context
 import android.content.Intent
-import android.os.Build.VERSION
-import android.os.Build.VERSION_CODES
 import android.text.format.DateUtils
-import android.util.Base64
 import android.view.LayoutInflater
 import android.view.View
 import android.view.View.GONE
@@ -50,9 +47,7 @@ import kotlinx.coroutines.launch
 
 open class DefaultAppInboxProvider : AppInboxProvider {
 
-    private val SUPPORTED_MESSAGE_ACTION_TYPES: List<Type> = listOf(
-        BROWSER, DEEPLINK
-    )
+    private val supportedMessageItemActionTypes: List<Type> = listOf(BROWSER, DEEPLINK)
 
     override fun getAppInboxButton(context: Context): Button {
         val button = LayoutInflater.from(context).inflate(R.layout.message_inbox_button, null, false) as Button
@@ -132,52 +127,52 @@ open class DefaultAppInboxProvider : AppInboxProvider {
             Logger.e(this, "App inbox UI is unavailable, SDK is stopping")
             return detailView
         }
-        Exponea.fetchAppInboxItem(messageId, { message ->
+        Exponea.fetchAppInboxItem(messageId) { message ->
             message?.let {
                 showMessageDetail(it, detailView)
             }
-        })
+        }
         return detailView
     }
 
     private fun showLoading(target: AppInboxListView) {
-        target.statusContainterView.visibility = View.VISIBLE
-        target.statusProgressView.visibility = View.VISIBLE
-        target.statusEmptyTitleView.visibility = View.GONE
-        target.statusEmptyMessageView.visibility = View.GONE
-        target.statusErrorTitleView.visibility = View.GONE
-        target.statusErrorMessageView.visibility = View.GONE
-        target.listView.visibility = View.GONE
+        target.statusContainterView.visibility = VISIBLE
+        target.statusProgressView.visibility = VISIBLE
+        target.statusEmptyTitleView.visibility = GONE
+        target.statusEmptyMessageView.visibility = GONE
+        target.statusErrorTitleView.visibility = GONE
+        target.statusErrorMessageView.visibility = GONE
+        target.listView.visibility = GONE
     }
 
     private fun showMessageInbox(target: AppInboxListView) {
-        target.statusContainterView.visibility = View.GONE
-        target.statusProgressView.visibility = View.GONE
-        target.statusEmptyTitleView.visibility = View.GONE
-        target.statusEmptyMessageView.visibility = View.GONE
-        target.statusErrorTitleView.visibility = View.GONE
-        target.statusErrorMessageView.visibility = View.GONE
-        target.listView.visibility = View.VISIBLE
+        target.statusContainterView.visibility = GONE
+        target.statusProgressView.visibility = GONE
+        target.statusEmptyTitleView.visibility = GONE
+        target.statusEmptyMessageView.visibility = GONE
+        target.statusErrorTitleView.visibility = GONE
+        target.statusErrorMessageView.visibility = GONE
+        target.listView.visibility = VISIBLE
     }
 
     private fun showEmptyMessageInbox(target: AppInboxListView) {
-        target.statusContainterView.visibility = View.VISIBLE
-        target.statusProgressView.visibility = View.GONE
-        target.statusEmptyTitleView.visibility = View.VISIBLE
-        target.statusEmptyMessageView.visibility = View.VISIBLE
-        target.statusErrorTitleView.visibility = View.GONE
-        target.statusErrorMessageView.visibility = View.GONE
-        target.listView.visibility = View.GONE
+        target.statusContainterView.visibility = VISIBLE
+        target.statusProgressView.visibility = GONE
+        target.statusEmptyTitleView.visibility = VISIBLE
+        target.statusEmptyMessageView.visibility = VISIBLE
+        target.statusErrorTitleView.visibility = GONE
+        target.statusErrorMessageView.visibility = GONE
+        target.listView.visibility = GONE
     }
 
     private fun showError(target: AppInboxListView) {
-        target.statusContainterView.visibility = View.VISIBLE
-        target.statusProgressView.visibility = View.GONE
-        target.statusEmptyTitleView.visibility = View.GONE
-        target.statusEmptyMessageView.visibility = View.GONE
-        target.statusErrorTitleView.visibility = View.VISIBLE
-        target.statusErrorMessageView.visibility = View.VISIBLE
-        target.listView.visibility = View.GONE
+        target.statusContainterView.visibility = VISIBLE
+        target.statusProgressView.visibility = GONE
+        target.statusEmptyTitleView.visibility = GONE
+        target.statusEmptyMessageView.visibility = GONE
+        target.statusErrorTitleView.visibility = VISIBLE
+        target.statusErrorMessageView.visibility = VISIBLE
+        target.listView.visibility = GONE
     }
 
     private fun showMessageDetail(source: MessageItem, target: AppInboxDetailView) {
@@ -207,21 +202,13 @@ open class DefaultAppInboxProvider : AppInboxProvider {
         registerWebViewListener(source, target, htmlContent)
         if (htmlContent.valid && htmlContent.html != null) {
             CoroutineScope(Dispatchers.Main).launch {
-                if (VERSION.SDK_INT >= VERSION_CODES.KITKAT) {
-                    target.webView.loadDataWithBaseURL(
-                        null,
-                        htmlContent.html!!,
-                        "text/html",
-                        "UTF-8",
-                        null
-                    )
-                } else {
-                    target.webView.loadData(
-                        Base64.encodeToString(htmlContent.html!!.toByteArray(), Base64.DEFAULT),
-                        "text/html",
-                        "base64"
-                    )
-                }
+                target.webView.loadDataWithBaseURL(
+                    null,
+                    htmlContent.html!!,
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
             }
         } else {
             Logger.w(this, "AppInbox Message has invalid html payload")
@@ -264,14 +251,14 @@ open class DefaultAppInboxProvider : AppInboxProvider {
         target.title = source.buttonText
         target.url = source.actionUrl
         target.type = when (source.actionType) {
-            HtmlActionType.BROWSER -> Type.BROWSER
-            HtmlActionType.DEEPLINK -> Type.DEEPLINK
+            HtmlActionType.BROWSER -> BROWSER
+            HtmlActionType.DEEPLINK -> DEEPLINK
             else -> Type.NO_ACTION
         }
         return target
     }
 
-    private fun findActionByUrl(url: String?, htmlContent: NormalizedResult): HtmlNormalizer.ActionInfo? {
+    private fun findActionByUrl(url: String?, htmlContent: NormalizedResult): ActionInfo? {
         return htmlContent.actions.find { URLUtils.areEqualAsURLs(it.actionUrl, url) }
     }
 
@@ -297,9 +284,9 @@ open class DefaultAppInboxProvider : AppInboxProvider {
         target.contentView.text = dataSource?.message ?: ""
         val actions = readActions(dataSource, target.context)
         if (actions.isEmpty()) {
-            target.actionsContainerView.visibility = View.GONE
+            target.actionsContainerView.visibility = GONE
         } else {
-            target.actionsContainerView.visibility = View.VISIBLE
+            target.actionsContainerView.visibility = VISIBLE
             target.actionsContainerView.removeAllViews()
             actions.forEach { messageAction ->
                 val actionButton = LayoutInflater
@@ -317,7 +304,7 @@ open class DefaultAppInboxProvider : AppInboxProvider {
     private fun readActions(source: MessageItemContent?, context: Context): List<MessageItemAction> {
         val target = mutableListOf<MessageItemAction>()
         source?.action?.let { mainAction ->
-            if (SUPPORTED_MESSAGE_ACTION_TYPES.contains(mainAction.type)) {
+            if (supportedMessageItemActionTypes.contains(mainAction.type)) {
                 target.add(MessageItemAction().apply {
                     type = mainAction.type
                     url = mainAction.url
@@ -326,7 +313,7 @@ open class DefaultAppInboxProvider : AppInboxProvider {
             }
         }
         source?.actions
-            ?.filter { SUPPORTED_MESSAGE_ACTION_TYPES.contains(it.type) }
+            ?.filter { supportedMessageItemActionTypes.contains(it.type) }
             ?.forEach { target.add(it) }
         return target
     }

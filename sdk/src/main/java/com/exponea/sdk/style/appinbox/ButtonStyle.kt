@@ -7,7 +7,6 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
-import android.os.Build
 import android.widget.Button
 import com.exponea.sdk.util.ConversionUtils
 import com.exponea.sdk.util.Logger
@@ -39,7 +38,7 @@ data class ButtonStyle(
         if (root == null) {
             return null
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && root is DrawableWrapper) {
+        if (root is DrawableWrapper) {
             return findColorizedDrawable(root.drawable)
         }
         when (root) {

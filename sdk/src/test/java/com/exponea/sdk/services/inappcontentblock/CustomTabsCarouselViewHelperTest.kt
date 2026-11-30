@@ -20,6 +20,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import org.hamcrest.CoreMatchers.equalTo
+import org.hamcrest.CoreMatchers.nullValue
+import org.hamcrest.MatcherAssert.assertThat
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -185,6 +188,40 @@ internal class CustomTabsCarouselViewHelperTest {
         connection().onCustomTabsServiceConnected(component, client)
         awaitSession(helper)
         helper.unbindCustomTabsService()
+    }
+
+    @Test
+    fun `missing Custom Tabs app skips bind and permits explicit retry`() {
+        var packageName: String? = null
+        val notFoundLogged = CountDownLatch(1)
+        val observer = object : LoggerCallback {
+            override fun onLog(level: Logger.Level, message: String, throwable: Throwable?) {
+                if (message.contains("Custom Tabs has not been found")) notFoundLogged.countDown()
+            }
+        }
+        every { CustomTabsClient.getPackageName(any(), null) } answers { packageName }
+        Logger.registerCallback(observer)
+        val helper = CustomTabsCarouselViewHelper(context, callback)
+        try {
+            helper.bindCustomTabsService()
+            assertThat(notFoundLogged.await(5, TimeUnit.SECONDS), equalTo(true))
+            // The bind would run right after the warning on the background thread, so give it time to show up.
+            assertThat(bound.await(500, TimeUnit.MILLISECONDS), equalTo(false))
+            verify(exactly = 0) { CustomTabsClient.bindCustomTabsService(any(), any(), any()) }
+            verify(exactly = 0) { context.unbindService(any()) }
+            assertThat(helper.getSession(), nullValue())
+            packageName = "test"
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (synchronized(connections) { connections.isEmpty() } && System.nanoTime() < deadline) {
+                helper.bindCustomTabsService()
+                Thread.sleep(10)
+            }
+            connection().onCustomTabsServiceConnected(component, client)
+            awaitSession(helper)
+        } finally {
+            Logger.unregisterCallback(observer)
+            helper.unbindCustomTabsService()
+        }
     }
 
     @Test

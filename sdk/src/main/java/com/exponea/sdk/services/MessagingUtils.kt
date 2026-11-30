@@ -20,11 +20,7 @@ internal class MessagingUtils {
             notificationManager: NotificationManager,
             pushChannelId: String
         ): Boolean {
-            val notificationsEnabledForAppGlobally: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                notificationManager.areNotificationsEnabled()
-            } else {
-                NotificationManagerCompat.from(context).areNotificationsEnabled()
-            }
+            val notificationsEnabledForAppGlobally = notificationManager.areNotificationsEnabled()
             if (!notificationsEnabledForAppGlobally) return true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val exponeaNotificationChannel = getNotificationChannel(context, notificationManager, pushChannelId)
@@ -52,11 +48,7 @@ internal class MessagingUtils {
         }
 
         internal fun getPendingIntentFlags(): Int {
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
+            return PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         }
 
         fun doesChannelExists(context: Context, notificationManager: NotificationManager, channelId: String): Boolean {
@@ -83,21 +75,21 @@ internal class MessagingUtils {
             channelId: String
         ): NotificationChannelImportance {
             val notificationChannel = getNotificationChannel(context, notificationManager, channelId)
-            if (notificationChannel == null) {
-                return NotificationChannelImportance.UNKNOWN
-            }
+                ?: return NotificationChannelImportance.UNKNOWN
+
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 return NotificationChannelImportance.UNSUPPORTED
             }
-            when (notificationChannel.importance) {
-                NotificationManager.IMPORTANCE_UNSPECIFIED -> return NotificationChannelImportance.UNSPECIFIED
-                NotificationManager.IMPORTANCE_NONE -> return NotificationChannelImportance.NONE
-                NotificationManager.IMPORTANCE_MIN -> return NotificationChannelImportance.MIN
-                NotificationManager.IMPORTANCE_LOW -> return NotificationChannelImportance.LOW
-                NotificationManager.IMPORTANCE_DEFAULT -> return NotificationChannelImportance.DEFAULT
-                NotificationManager.IMPORTANCE_HIGH -> return NotificationChannelImportance.HIGH
-                NotificationManager.IMPORTANCE_MAX -> return NotificationChannelImportance.MAX
-                else -> return NotificationChannelImportance.UNKNOWN
+
+            return when (notificationChannel.importance) {
+                NotificationManager.IMPORTANCE_UNSPECIFIED -> NotificationChannelImportance.UNSPECIFIED
+                NotificationManager.IMPORTANCE_NONE -> NotificationChannelImportance.NONE
+                NotificationManager.IMPORTANCE_MIN -> NotificationChannelImportance.MIN
+                NotificationManager.IMPORTANCE_LOW -> NotificationChannelImportance.LOW
+                NotificationManager.IMPORTANCE_DEFAULT -> NotificationChannelImportance.DEFAULT
+                NotificationManager.IMPORTANCE_HIGH -> NotificationChannelImportance.HIGH
+                NotificationManager.IMPORTANCE_MAX -> NotificationChannelImportance.MAX
+                else -> NotificationChannelImportance.UNKNOWN
             }
         }
 
@@ -119,10 +111,9 @@ internal class MessagingUtils {
         fun multiPendingIntentsAllowed(): Boolean =
             determinePushTrackingActivityClass() == ExponeaPushTrackingActivity::class.java
 
+        // The variant for Xiaomi family devices up to API 29 is still required, it is not an old-API leftover.
         fun determinePushTrackingActivityClass() = when {
             DeviceProperties.isXiaomi() && Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q ->
-                ExponeaPushTrackingActivityOlderApi::class.java
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.M ->
                 ExponeaPushTrackingActivityOlderApi::class.java
             else ->
                 ExponeaPushTrackingActivity::class.java

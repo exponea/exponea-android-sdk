@@ -3,7 +3,7 @@
 </p>
 
 ### Specs
-[![API](https://img.shields.io/badge/API-21%2B-yellow.svg?style=flat)](https://developer.android.com/guide/topics/manifest/uses-sdk-element#ApiLevels)
+[![API](https://img.shields.io/badge/API-24%2B-yellow.svg?style=flat)](https://developer.android.com/guide/topics/manifest/uses-sdk-element#ApiLevels)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ## Exponea Android SDK
@@ -81,13 +81,13 @@ Release notes can be found [here](https://documentation.bloomreach.com/engagemen
 
 ## ⚠️ Version Disclaimer
 
-This SDK supports **API 21+** and **Android 5.0+**.
+This SDK supports **API 24+** and **Android 7.0+**.
 
 ## Support
 
 Are you a Bloomreach customer and dealing with some issues on mobile SDK? You can reach official Marketing Support [via these recommended ways](https://documentation.bloomreach.com/engagement/docs/engagement-support#contacting-the-support).
 
-Note that Github repository issues and PRs will also be considered but with the lowest priority and without guaranteed output.
+Note that GitHub repository issues and PRs will also be considered but with the lowest priority and without guaranteed output.
 
 - [Mobile SDK tracking FAQ](https://support.bloomreach.com/hc/en-us/articles/18153058904733-Mobile-SDK-tracking-FAQ) at Bloomreach Support Help Center
 - [Mobile push notifications FAQ](https://support.bloomreach.com/hc/en-us/articles/18152713374877-Mobile-Push-Notifications-FAQ) at Bloomreach Support Help Center

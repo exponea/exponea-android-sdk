@@ -9,7 +9,25 @@ content:
   excerpt: Update Exponea Android SDK in your app to a new version
 ---
 
-This guide will help you upgrade your Exponea SDK to the latest major version.
+This guide will help you upgrade your Exponea SDK to the latest version.
+
+## Update to version 5.6.0 or higher
+
+### Minimum supported Android version raised to API 24
+
+Version 5.6.0 raises the SDK's `minSdk` from 21 to 24 (Android 7.0).
+
+If your app declares `minSdk` lower than 24, raise it to 24 or higher in your app module's `build.gradle`:
+
+```groovy
+android {
+    defaultConfig {
+        minSdkVersion 24
+    }
+}
+```
+
+There are no changes to the SDK's public API.
 
 ## Update from version 4.x.x to 5.x.x
 

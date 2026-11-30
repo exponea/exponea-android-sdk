@@ -19,7 +19,7 @@ internal object AuthTokenRepositoryProvider {
             instance ?: run {
                 val appContext = context.applicationContext
                 val prefs = ExponeaPreferencesImpl(appContext, AUTH_PREFERENCES_FILE_NAME)
-                val encryption = KeystoreEncryptionManager(appContext, prefs)
+                val encryption = KeystoreEncryptionManager(prefs)
                 AuthTokenRepositoryImpl(prefs, encryption)
             }.also { instance = it }
         }

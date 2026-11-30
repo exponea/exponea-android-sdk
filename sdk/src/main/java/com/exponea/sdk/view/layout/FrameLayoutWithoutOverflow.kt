@@ -1,10 +1,8 @@
 package com.exponea.sdk.view.layout
 
 import android.content.Context
-import android.os.Build
 import android.util.AttributeSet
 import android.widget.FrameLayout
-import androidx.annotation.RequiresApi
 
 internal class FrameLayoutWithoutOverflow : FrameLayout {
     constructor(context: Context) : this(context, null)
@@ -13,7 +11,6 @@ internal class FrameLayoutWithoutOverflow : FrameLayout {
         initDefaults()
     }
 
-    @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
     constructor(context: Context, attrs: AttributeSet?, sAttrs: Int, sRes: Int) : super(context, attrs, sAttrs, sRes) {
         initDefaults()
     }

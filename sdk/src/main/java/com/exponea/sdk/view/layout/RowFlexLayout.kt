@@ -1,13 +1,11 @@
 package com.exponea.sdk.view.layout
 
 import android.content.Context
-import android.os.Build
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import androidx.annotation.RequiresApi
 import androidx.core.view.marginEnd
 import androidx.core.view.marginStart
 import com.exponea.sdk.style.ButtonAlignment
@@ -22,7 +20,6 @@ internal class RowFlexLayout : LinearLayout {
     constructor(context: Context, attrs: AttributeSet?, defStyleAttr: Int) : super(context, attrs, defStyleAttr) {
         initDefaults()
     }
-    @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
     constructor(context: Context, attrs: AttributeSet?, sAttrs: Int, sRes: Int) : super(context, attrs, sAttrs, sRes) {
         initDefaults()
     }

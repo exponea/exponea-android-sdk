@@ -9,6 +9,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import io.mockk.verify
 import java.security.Security
+import javax.crypto.spec.SecretKeySpec
 import org.hamcrest.CoreMatchers.equalTo
 import org.hamcrest.CoreMatchers.notNullValue
 import org.hamcrest.CoreMatchers.nullValue
@@ -20,7 +21,6 @@ import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 internal class KeystoreEncryptionManagerTest {
@@ -49,12 +49,7 @@ internal class KeystoreEncryptionManagerTest {
         every { Logger.w(any(), any()) } returns Unit
         every { Logger.e(any(), any()) } returns Unit
         prefs = mockk<ExponeaPreferences>(relaxed = true)
-        every { prefs.getString(any(), any()) } returns ""
-        manager = KeystoreEncryptionManager(
-            context = RuntimeEnvironment.getApplication(),
-            prefs = prefs,
-            keyAlias = "test_key"
-        )
+        manager = KeystoreEncryptionManager(prefs, keyAlias = "test_key")
     }
 
     @After
@@ -153,9 +148,11 @@ internal class KeystoreEncryptionManagerTest {
     }
 
     @Test
-    fun `deleteKey should remove wrapped AES key from preferences`() {
+    fun `deleteKey should remove entries left by legacy API 21-22 storage`() {
+        FakeKeyStoreState.keys["test_key_rsa"] = SecretKeySpec(ByteArray(16), "AES")
         manager.deleteKey()
         verify { prefs.remove("exponea_wrapped_aes_key") }
+        assertThat(FakeKeyStoreState.keys.containsKey("test_key_rsa"), equalTo(false))
     }
 
     @Test

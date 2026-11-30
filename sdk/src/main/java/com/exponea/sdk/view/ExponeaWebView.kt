@@ -1,13 +1,7 @@
 package com.exponea.sdk.view
 
-import android.annotation.TargetApi
 import android.content.Context
-import android.os.Build.VERSION
-import android.os.Build.VERSION_CODES
-import android.os.Build.VERSION_CODES.LOLLIPOP
-import android.os.Build.VERSION_CODES.M
 import android.util.AttributeSet
-import android.util.Base64
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -38,7 +32,6 @@ public class ExponeaWebView : WebView {
         init()
     }
 
-    @TargetApi(LOLLIPOP)
     constructor(
         context: Context,
         attrs: AttributeSet?,
@@ -51,7 +44,6 @@ public class ExponeaWebView : WebView {
     private companion object {
         private const val PAGE_RENDER_FALLBACK_TIMEOUT = 200L
         private const val PAGE_RENDER_SOURCE_VISUAL_STATE = "webview_visual_state"
-        private const val PAGE_RENDER_SOURCE_POST = "webview_post"
         private const val PAGE_RENDER_SOURCE_TIMEOUT = "webview_timeout"
     }
 
@@ -72,7 +64,7 @@ public class ExponeaWebView : WebView {
         webViewClient = object : WebViewClient() {
             @Deprecated("Deprecated in Java")
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                Logger.d(this, "[HTML] URL invoked from Intenal webview $url")
+                Logger.d(this, "[HTML] URL invoked from Internal webview $url")
                 url?.let { urlAction ->
                     onUrlClickCallback?.invoke(urlAction)
                 }
@@ -116,9 +108,7 @@ public class ExponeaWebView : WebView {
         Exponea.getComponent()?.let {
             val allowWebViewCookies = it.exponeaConfiguration.allowWebViewCookies
             CookieManager.getInstance().setAcceptCookie(allowWebViewCookies)
-            if (VERSION.SDK_INT >= LOLLIPOP) {
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, allowWebViewCookies)
-            }
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, allowWebViewCookies)
         }
         this.settings.apply {
             setGeolocationEnabled(false)
@@ -145,19 +135,7 @@ public class ExponeaWebView : WebView {
             Logger.v(this, "[HTML] WebView wants to load same HTML content, skipping redundant reload")
             return
         }
-        loadDataCompat(html)
-    }
-
-    private fun loadDataCompat(html: String) {
-        if (VERSION.SDK_INT >= VERSION_CODES.KITKAT) {
-            loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-        } else {
-            loadData(
-                Base64.encodeToString(html.toByteArray(), Base64.DEFAULT),
-                "text/html",
-                "base64"
-            )
-        }
+        loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
 
     fun setOnUrlCallback(callback: ((String) -> Unit)?) {
@@ -174,17 +152,11 @@ public class ExponeaWebView : WebView {
         postDelayed({
             completePageRenderRequest(requestId, PAGE_RENDER_SOURCE_TIMEOUT)
         }, PAGE_RENDER_FALLBACK_TIMEOUT)
-        if (VERSION.SDK_INT >= M) {
-            postVisualStateCallback(requestId.toLong(), object : VisualStateCallback() {
-                override fun onComplete(requestId: Long) {
-                    completePageRenderRequest(requestId.toInt(), PAGE_RENDER_SOURCE_VISUAL_STATE)
-                }
-            })
-        } else {
-            post {
-                completePageRenderRequest(requestId, PAGE_RENDER_SOURCE_POST)
+        postVisualStateCallback(requestId.toLong(), object : VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                completePageRenderRequest(requestId.toInt(), PAGE_RENDER_SOURCE_VISUAL_STATE)
             }
-        }
+        })
     }
 
     private fun completePageRenderRequest(requestId: Int, source: String) {

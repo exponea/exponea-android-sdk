@@ -10,6 +10,12 @@ import com.exponea.sdk.ExponeaExtras.Companion.EXTRA_ACTION_INFO
 import com.exponea.sdk.models.NotificationAction
 import com.exponea.sdk.util.Logger
 
+/**
+ * Push click handler used only on Xiaomi, Redmi and POCO devices up to Android 10 (API 29), see
+ * [MessagingUtils.determinePushTrackingActivityClass]. It opens the target (app launch or VIEW intent) itself
+ * instead of leaving it to the pending intent. The name is historical. Do not delete or rename it: it is
+ * registered in the manifest and referenced by notifications that are already posted.
+ */
 internal class ExponeaPushTrackingActivityOlderApi : ExponeaPushTrackingActivity() {
 
     override fun processPushClick(context: Context, intent: Intent) {

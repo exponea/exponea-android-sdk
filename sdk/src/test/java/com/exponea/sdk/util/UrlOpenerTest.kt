@@ -1,8 +1,19 @@
 package com.exponea.sdk.util
 
+import android.app.PendingIntent
+import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.slot
+import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import org.hamcrest.CoreMatchers.equalTo
+import org.hamcrest.MatcherAssert.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -234,5 +245,28 @@ internal class UrlOpenerTest {
         assertEquals("https", result.scheme)
         assertEquals("example.com", result.host)
         assertEquals("user:pass", result.userInfo)
+    }
+
+    // ========== EXTERNAL OPENING ==========
+
+    @Test
+    fun `openUrlExternal should open url through immutable pending intent`() {
+        val pendingIntent = mockk<PendingIntent>(relaxed = true)
+        val intents = slot<Array<Intent>>()
+        val flags = slot<Int>()
+        mockkStatic(PendingIntent::class)
+        try {
+            every {
+                PendingIntent.getActivities(any(), any(), capture(intents), capture(flags))
+            } returns pendingIntent
+
+            UrlOpener.openUrlExternal(ApplicationProvider.getApplicationContext(), "https://example.com")
+
+            verify(exactly = 1) { pendingIntent.send() }
+            assertThat(intents.captured.single().dataString, equalTo("https://example.com"))
+            assertThat(flags.captured and PendingIntent.FLAG_IMMUTABLE, equalTo(PendingIntent.FLAG_IMMUTABLE))
+        } finally {
+            unmockkStatic(PendingIntent::class)
+        }
     }
 }

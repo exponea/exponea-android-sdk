@@ -3,10 +3,8 @@ package com.exponea.sdk.view
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.res.Resources
-import android.os.Build
 import android.util.AttributeSet
 import android.widget.RelativeLayout
-import androidx.annotation.RequiresApi
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
 import androidx.recyclerview.widget.RecyclerView
@@ -57,7 +55,6 @@ class ContentBlockCarouselView : RelativeLayout, OnIntegrationStoppedCallback {
             readScrollDelay(context, attrs, defStyleAttr, 0)
         )
     }
-    @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
     constructor(context: Context, attrs: AttributeSet?, sAttrs: Int, sRes: Int) : super(context, attrs, sAttrs, sRes) {
         init(
             context,
@@ -90,7 +87,6 @@ class ContentBlockCarouselView : RelativeLayout, OnIntegrationStoppedCallback {
     ) : super(context, attrs, sAttrs) {
         init(context, placeholderId, maxMessagesCount, scrollDelay)
     }
-    @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
     constructor(
         context: Context,
         placeholderId: String,

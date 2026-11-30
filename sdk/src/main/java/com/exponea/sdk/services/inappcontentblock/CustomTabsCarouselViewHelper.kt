@@ -55,7 +55,8 @@ internal class CustomTabsCarouselViewHelper(
             val packageName = CustomTabsClient.getPackageName(context, null)
             if (packageName.isNullOrBlank()) {
                 Logger.w(this, "InAppCbCarousel: App that supports Custom Tabs has not been found")
-                // Older Android versions may still bind without a package name.
+                releaseFailedBind(currentGeneration)
+                return
             }
             synchronized(lock) {
                 if (!active || generation != currentGeneration) return

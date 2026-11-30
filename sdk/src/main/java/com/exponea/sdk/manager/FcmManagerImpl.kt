@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.text.format.DateUtils
 import androidx.core.app.NotificationCompat
+import androidx.core.net.toUri
 import com.exponea.sdk.Exponea
 import com.exponea.sdk.ExponeaExtras
 import com.exponea.sdk.models.Constants
@@ -222,7 +223,7 @@ internal open class FcmManagerImpl(
                 " initialized SDK configuration has 'automaticPushNotification' == false")
             return
         }
-        ensureNotificationChannelExistence(application, manager)
+        ensureNotificationChannelExistence(manager)
         if (messageData == null) {
             Logger.w(this, "Push notification not handled because of no data")
             return
@@ -288,7 +289,6 @@ internal open class FcmManagerImpl(
 
     private fun findNotificationChannelImportance(manager: NotificationManager): NotificationChannelImportance {
         val notificationChannelImportance = MessagingUtils.getNotificationChannelImportance(
-            application,
             manager,
             configuration.pushChannelId
         )
@@ -341,7 +341,7 @@ internal open class FcmManagerImpl(
 
     override fun showNotification(manager: NotificationManager, payload: NotificationPayload) {
         Logger.d(this, "showNotification")
-        ensureNotificationChannelExistence(application, manager)
+        ensureNotificationChannelExistence(manager)
         val notification = NotificationCompat.Builder(application, configuration.pushChannelId)
             .setContentText(payload.message)
             .setContentTitle(payload.title)
@@ -358,10 +358,10 @@ internal open class FcmManagerImpl(
         manager.notify(payload.notificationId, notification.build())
     }
 
-    internal fun ensureNotificationChannelExistence(context: Context, manager: NotificationManager) {
+    internal fun ensureNotificationChannelExistence(manager: NotificationManager) {
         // Configure the notification channel for push notifications on API 26+
         // This configuration runs only once.
-        if (!MessagingUtils.doesChannelExists(context, manager, configuration.pushChannelId)) {
+        if (!MessagingUtils.doesChannelExists(manager, configuration.pushChannelId)) {
             createNotificationChannel(manager)
         }
     }
@@ -406,7 +406,7 @@ internal open class FcmManagerImpl(
 
         try {
             application.resources.getResourceName(smallIconRes)
-        } catch (exception: Resources.NotFoundException) {
+        } catch (_: Resources.NotFoundException) {
             Logger.e(this, "Invalid icon resource: $smallIconRes")
             smallIconRes = android.R.drawable.ic_dialog_info
         }
@@ -428,9 +428,7 @@ internal open class FcmManagerImpl(
             }
             // if the raw file exists, use it as custom sound
             if (application.resources.getIdentifier(soundFileName, "raw", application.packageName) != 0) {
-                soundUri = Uri.parse(
-                    """android.resource://${application.packageName}/raw/$soundFileName"""
-                )
+                soundUri = """android.resource://${application.packageName}/raw/$soundFileName""".toUri()
             }
         }
 
@@ -455,7 +453,7 @@ internal open class FcmManagerImpl(
                 shouldPlaySound = false
             }
             // if the notification channel is blocked/deleted
-            val channel = MessagingUtils.getNotificationChannel(application, manager, configuration.pushChannelId)
+            val channel = MessagingUtils.getNotificationChannel(manager, configuration.pushChannelId)
             if (channel == null) {
                 Logger.d(this, "Won't play notification sound, channel not found.")
                 shouldPlaySound = false
@@ -576,7 +574,7 @@ internal open class FcmManagerImpl(
         if (MessagingUtils.multiPendingIntentsAllowed()) {
             val urlIntent = Intent(Intent.ACTION_VIEW)
             urlIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            if (!url.isNullOrEmpty()) urlIntent.data = Uri.parse(url)
+            if (!url.isNullOrEmpty()) urlIntent.data = url.toUri()
             return PendingIntent.getActivities(
                 application,
                 requestCode,

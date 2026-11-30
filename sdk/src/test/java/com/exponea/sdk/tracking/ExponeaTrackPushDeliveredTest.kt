@@ -30,7 +30,7 @@ import org.robolectric.ParameterizedRobolectricTestRunner
 
 @RunWith(ParameterizedRobolectricTestRunner::class)
 internal class ExponeaTrackPushDeliveredTest(
-    private val name: String,
+    @Suppress("unused") private val name: String,
     private val notificationData: NotificationData?,
     private val eventName: String,
     private val eventProperties: HashMap<String, Any>,
@@ -236,11 +236,8 @@ internal class ExponeaTrackPushDeliveredTest(
                 // keep original
                 target.add(original)
                 // bring variations
-                NotificationChannelImportance.values()
-                    .filter {
-                        // these are not testable as refers to UNSPECIFIED code and could be achieved on old Androids
-                        it != NotificationChannelImportance.UNKNOWN && it != NotificationChannelImportance.UNSUPPORTED
-                    }
+                NotificationChannelImportance.entries
+                    .filter { it != NotificationChannelImportance.UNKNOWN }
                     .forEach {
                     if (it != original.notifImportance) {
                         val targetEventProps = original.eventProperties.toMutableMap()
@@ -276,7 +273,7 @@ internal class ExponeaTrackPushDeliveredTest(
     @Before
     fun before() {
         val deviceId = DeviceIdManager.getDeviceId(ApplicationProvider.getApplicationContext())
-        testCases.forEach { it.eventProperties.put("device_id", deviceId) }
+        testCases.forEach { it.eventProperties["device_id"] = deviceId }
 
         mockkConstructorFix(EventManagerImpl::class) {
             every { anyConstructed<EventManagerImpl>().addEventToQueue(any(), any(), any()) }
@@ -311,11 +308,8 @@ internal class ExponeaTrackPushDeliveredTest(
         )
         Exponea.flushMode = FlushMode.MANUAL
         Exponea.init(context, configuration)
-        // ensure notif channel existance
+        // ensure notif channel existence
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        (Exponea.componentForTesting.fcmManager as FcmManagerImpl).ensureNotificationChannelExistence(
-            context,
-            manager
-        )
+        (Exponea.componentForTesting.fcmManager as FcmManagerImpl).ensureNotificationChannelExistence(manager)
     }
 }

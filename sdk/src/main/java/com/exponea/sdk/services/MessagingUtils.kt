@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.annotation.RequiresApi
-import androidx.core.app.NotificationManagerCompat
 import com.exponea.sdk.models.DeviceProperties
 import com.exponea.sdk.models.NotificationChannelImportance
 import com.exponea.sdk.util.Logger
@@ -23,7 +22,7 @@ internal class MessagingUtils {
             val notificationsEnabledForAppGlobally = notificationManager.areNotificationsEnabled()
             if (!notificationsEnabledForAppGlobally) return true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val exponeaNotificationChannel = getNotificationChannel(context, notificationManager, pushChannelId)
+                val exponeaNotificationChannel = getNotificationChannel(notificationManager, pushChannelId)
                 if (exponeaNotificationChannel == null) {
                     Logger.e(
                         this,
@@ -51,36 +50,29 @@ internal class MessagingUtils {
             return PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         }
 
-        fun doesChannelExists(context: Context, notificationManager: NotificationManager, channelId: String): Boolean {
-            return getNotificationChannel(context, notificationManager, channelId) != null
+        fun doesChannelExists(notificationManager: NotificationManager, channelId: String): Boolean {
+            return getNotificationChannel(notificationManager, channelId) != null
         }
 
-        fun getNotificationChannel(
-            context: Context,
-            notificationManager: NotificationManager,
-            channelId: String
-        ): NotificationChannel? {
+        fun getNotificationChannel(notificationManager: NotificationManager, channelId: String): NotificationChannel? {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 notificationManager.getNotificationChannel(channelId)
             } else {
-                NotificationManagerCompat.from(context).getNotificationChannel(channelId)
+                null
             }
         }
 
         fun isSilentPush(data: Map<String, Any>): Boolean = data["silent"] == "true"
 
         fun getNotificationChannelImportance(
-            context: Context,
             notificationManager: NotificationManager,
             channelId: String
         ): NotificationChannelImportance {
-            val notificationChannel = getNotificationChannel(context, notificationManager, channelId)
-                ?: return NotificationChannelImportance.UNKNOWN
-
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                return NotificationChannelImportance.UNSUPPORTED
+                return NotificationChannelImportance.UNKNOWN
             }
-
+            val notificationChannel = getNotificationChannel(notificationManager, channelId)
+                ?: return NotificationChannelImportance.UNKNOWN
             return when (notificationChannel.importance) {
                 NotificationManager.IMPORTANCE_UNSPECIFIED -> NotificationChannelImportance.UNSPECIFIED
                 NotificationManager.IMPORTANCE_NONE -> NotificationChannelImportance.NONE

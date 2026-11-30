@@ -541,6 +541,4 @@ The SDK is not able to avoid this. However, it will still track a "campaign" eve
   * **importance_high** reflects value of `NotificationManager.IMPORTANCE_HIGH`.
   * **importance_max** reflects value of `NotificationManager.IMPORTANCE_MAX`.
   * **importance_unspecified** reflects value of `NotificationManager.IMPORTANCE_UNSPECIFIED`.
-  * **importance_unspecified** reflects value of `NotificationManager.IMPORTANCE_UNSPECIFIED`.
-  * **importance_unknown** is tracked in case the notification channel could not be found due to invalid registration or an old Android version that doesn't support notification channels.
-  * **importance_unsupported** is tracked in case the notification channel exists but the `importance` feature is unsupported by Android (pre API level 26).
+  * **importance_unknown** is tracked when the notification channel couldn't be found, for example, because it wasn't registered. It's also tracked on Android versions before 8.0 (API level 26), which don't support notification channels.

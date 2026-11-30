@@ -16,7 +16,5 @@ internal enum class NotificationChannelImportance(val code: Int, val trackValue:
     // Represents NotificationManager.IMPORTANCE_MAX
     MAX(5, "importance_max"),
     // Notification channel was not registered yet or cannot be retrieved
-    UNKNOWN(-1000, "importance_unknown"),
-    // Notification channel is not supported by (old) Android system
-    UNSUPPORTED(-1000, "importance_unsupported")
+    UNKNOWN(-1000, "importance_unknown")
 }

@@ -7,11 +7,16 @@ import com.exponea.sdk.Exponea
 import com.exponea.sdk.models.ExponeaConfiguration
 import com.exponea.sdk.models.FlushMode
 import com.exponea.sdk.models.ProjectConfig
+import com.exponea.sdk.repository.FontCacheImpl
+import com.exponea.sdk.repository.SimpleFileCache
 import com.exponea.sdk.testutil.ExponeaSDKTest
 import com.exponea.sdk.util.LocalResourceUrlMapper
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import org.hamcrest.CoreMatchers.equalTo
+import org.hamcrest.CoreMatchers.notNullValue
+import org.hamcrest.MatcherAssert.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -120,6 +125,25 @@ internal class ExponeaWebViewTest : ExponeaSDKTest() {
         assertNotNull(response)
         assertEquals("image/gif", response.mimeType)
         assertEquals("GIF89a", response.data.bufferedReader().readText())
+        cachedFile.delete()
+    }
+
+    @Test
+    fun `should serve local font resource with CORS header`() {
+        initSdk(null)
+        val originalUrl = "https://example.com/font.ttf"
+        val cachedFile = SimpleFileCache(ApplicationProvider.getApplicationContext(), FontCacheImpl.DIRECTORY)
+            .retrieveFileDirectly(originalUrl)
+        cachedFile.parentFile?.mkdirs()
+        cachedFile.writeText("font-data")
+
+        val webview = ExponeaWebView(ApplicationProvider.getApplicationContext())
+        val response = webview.createLocalResourceResponse(LocalResourceUrlMapper.fontUrl(originalUrl))
+
+        assertThat(response, notNullValue())
+        assertThat(response!!.statusCode, equalTo(200))
+        assertThat(response.responseHeaders["Access-Control-Allow-Origin"], equalTo("*"))
+        assertThat(response.data.bufferedReader().readText(), equalTo("font-data"))
         cachedFile.delete()
     }
 

@@ -188,9 +188,14 @@ public class ExponeaWebView : WebView {
                 localResource.originalUrl
         )
         return runCatching {
+            // HTML is loaded with a null base URL (opaque origin), so CORS-mode requests
+            // such as @font-face need an explicit Access-Control-Allow-Origin header
             WebResourceResponse(
                 detectMimeType(resourceFile, localResource),
                 null,
+                200,
+                "OK",
+                mapOf("Access-Control-Allow-Origin" to "*"),
                 FileInputStream(resourceFile)
             )
         }.getOrElse {

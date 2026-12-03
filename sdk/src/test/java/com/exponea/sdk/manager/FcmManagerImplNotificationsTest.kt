@@ -17,6 +17,7 @@ import com.exponea.sdk.preferences.ExponeaPreferencesImpl
 import com.exponea.sdk.repository.PushNotificationRepository
 import com.exponea.sdk.repository.PushNotificationRepositoryImpl
 import com.exponea.sdk.repository.PushTokenRepositoryProvider
+import com.exponea.sdk.services.MessagingUtils
 import com.exponea.sdk.testutil.ExponeaSDKTest
 import com.exponea.sdk.testutil.data.NotificationTestPayloads
 import io.mockk.Runs
@@ -29,6 +30,9 @@ import io.mockk.verify
 import java.util.Date
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import org.hamcrest.CoreMatchers.equalTo
+import org.hamcrest.CoreMatchers.notNullValue
+import org.hamcrest.MatcherAssert.assertThat
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -73,6 +77,13 @@ internal class FcmManagerImplNotificationsTest(
             assertEquals(expectedNotificationAction, intent.extras?.get(ExponeaExtras.EXTRA_ACTION_INFO))
             assertEquals(expectedNotificationData, intent.extras?.get(ExponeaExtras.EXTRA_DATA))
             assertEquals(expectedPayload, intent.extras?.get(ExponeaExtras.EXTRA_CUSTOM_DATA))
+            // Tracking activities are not exported and have no intent filters, so only an explicit intent reaches them
+            assertThat(intent.component, notNullValue())
+            assertThat(
+                ApplicationProvider.getApplicationContext<Context>().packageManager
+                    .resolveActivity(intent, 0)?.activityInfo?.name,
+                equalTo(MessagingUtils.determinePushTrackingActivityClass().name)
+            )
         }
 
         private val testCases = arrayListOf(

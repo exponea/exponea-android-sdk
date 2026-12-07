@@ -7,10 +7,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.View.GONE
 import android.view.View.VISIBLE
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -35,15 +31,13 @@ import com.exponea.sdk.util.URLUtils
 import com.exponea.sdk.util.UrlOpener.openUrlExternal
 import com.exponea.sdk.util.ensureOnMainThread
 import com.exponea.sdk.util.logOnException
+import com.exponea.sdk.util.runOnMainThread
 import com.exponea.sdk.view.AppInboxDetailFragment
 import com.exponea.sdk.view.AppInboxDetailView
 import com.exponea.sdk.view.AppInboxListActivity
 import com.exponea.sdk.view.AppInboxListFragment
 import com.exponea.sdk.view.AppInboxListView
 import com.exponea.sdk.view.ExponeaWebView
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 open class DefaultAppInboxProvider : AppInboxProvider {
 
@@ -199,50 +193,51 @@ open class DefaultAppInboxProvider : AppInboxProvider {
             makeResourcesOffline = true,
             ensureCloseButton = false
         ))
-        registerWebViewListener(source, target, htmlContent)
         if (htmlContent.valid && htmlContent.html != null) {
-            CoroutineScope(Dispatchers.Main).launch {
-                target.webView.loadDataWithBaseURL(
-                    null,
-                    htmlContent.html!!,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
+            val html = htmlContent.html!!
+            runOnMainThread {
+                target.showHtmlContent { webView ->
+                    loadHtmlIntoWebView(source, target, webView, htmlContent, html)
+                }
             }
         } else {
             Logger.w(this, "AppInbox Message has invalid html payload")
         }
     }
 
-    private fun registerWebViewListener(
+    private fun loadHtmlIntoWebView(
+        source: MessageItem,
+        target: AppInboxDetailView,
+        webView: ExponeaWebView,
+        htmlContent: NormalizedResult,
+        html: String
+    ) {
+        webView.setOnUrlCallback { url ->
+            onHtmlActionClicked(url, source, target, htmlContent)
+        }
+        webView.loadDataWithBaseURL(
+            null,
+            html,
+            "text/html",
+            "UTF-8",
+            null
+        )
+    }
+
+    private fun onHtmlActionClicked(
+        url: String,
         source: MessageItem,
         target: AppInboxDetailView,
         htmlContent: NormalizedResult
     ) {
-        target.webView.webViewClient = object : WebViewClient() {
-            @Deprecated("Deprecated in Java")
-            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                Logger.i(this@DefaultAppInboxProvider, "[HTML] action for $url")
-                val messageAction = findActionByUrl(url!!, htmlContent)?.let {
-                    toMessageAction(it)
-                }
-                if (messageAction != null) {
-                    invokeAction(messageAction, source, target.context)
-                } else {
-                    Logger.w(this, "[HTML] Action cannot be parsed from URL: $url")
-                }
-                return true
-            }
-
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): WebResourceResponse? {
-                return request?.url?.toString()?.let { url ->
-                    (view as? ExponeaWebView)?.createResourceResponse(url)
-                } ?: super.shouldInterceptRequest(view, request)
-            }
+        Logger.i(this@DefaultAppInboxProvider, "[HTML] action for $url")
+        val messageAction = findActionByUrl(url, htmlContent)?.let {
+            toMessageAction(it)
+        }
+        if (messageAction != null) {
+            invokeAction(messageAction, source, target.context)
+        } else {
+            Logger.w(this, "[HTML] Action cannot be parsed from URL: $url")
         }
     }
 

@@ -42,6 +42,10 @@ internal open class InAppContentBlockViewController(
     internal var behaviourCallback: InAppContentBlockCallback
 ) {
 
+    private companion object {
+        private const val RENDER_PROCESS_GONE_ERROR = "WebView render process gone"
+    }
+
     internal lateinit var view: InAppContentBlockPlaceholderView
     @Volatile private var isViewAttachedToWindow: Boolean = false
     private val stateLock = Any()
@@ -52,6 +56,11 @@ internal open class InAppContentBlockViewController(
     private val renderInstanceSequence = AtomicLong(0)
     private val controllerInstanceId = Integer.toHexString(System.identityHashCode(this))
     private var lastRenderedNormalizedHtml: String? = null
+    /**
+     * HTML that was rendered while WebView render process crashed repeatedly.
+     * It is not loaded into WebView again, as one such content may kill WebViews of whole application.
+     */
+    private var renderFailedNormalizedHtml: String? = null
     private var activeRenderInstanceId: String? = null
     internal var assignedHtmlContent: NormalizedResult? = null
     internal var assignedMessage: InAppContentBlock? = null
@@ -365,6 +374,18 @@ internal open class InAppContentBlockViewController(
                 showError(message, "Invalid HTML or empty", renderInstanceId)
                 return@runOnBackgroundThread
             }
+            if (synchronized(stateLock) { renderFailedNormalizedHtml == normalizedHtml }) {
+                // error has been reported already when render process was gone
+                Logger.w(
+                    this,
+                    "InAppCB: HTML content for message ${message.id} is skipped, $RENDER_PROCESS_GONE_ERROR"
+                )
+                finishRenderIfActive(
+                    renderInstanceId,
+                    viewUpdate = { view.showNoContent(renderInstanceId) }
+                ) {}
+                return@runOnBackgroundThread
+            }
             Logger.i(this, "InAppCB: HTML content for placeholder $placeholderId is valid")
             InAppContentBlockTiming.log(
                 contentBlockId = message.id,
@@ -509,6 +530,56 @@ internal open class InAppContentBlockViewController(
             )
             loadContent(true)
         }
+    }
+
+    /**
+     * Called by view after its WebView has been replaced because WebView render process was gone.
+     * New WebView is empty so render cache is dropped and already rendered content is rendered again.
+     * [mayRecover] is asked only if there is rendered content to recover. If it returns false (render process
+     * is gone repeatedly), rendered content is reported as error and is not rendered again now.
+     * Such content is not rendered by this placeholder anymore only if render process crashed ([didCrash]).
+     * Render process killed by system (to reclaim memory) is not a fault of content, so it is rendered
+     * again by next load or attach.
+     */
+    internal fun onWebViewRecreated(didCrash: Boolean, mayRecover: () -> Boolean) {
+        val (renderedHtml, currentAssignedMessage, currentRenderInstanceId) = synchronized(stateLock) {
+            val renderedHtml = lastRenderedNormalizedHtml
+            lastRenderedNormalizedHtml = null
+            Triple(renderedHtml, assignedMessage, activeRenderInstanceId)
+        }
+        if (renderedHtml == null) {
+            // No content (nothing to recover, callbacks must not be repeated) or render is still on its way
+            // to main thread (it loads HTML into new WebView by itself) or view is detached (renders on attach)
+            Logger.d(this, "InAppCB: Placeholder $placeholderId WebView recreated, it had no rendered content")
+            return
+        }
+        val recoverContent = mayRecover()
+        if (!recoverContent) {
+            if (didCrash) {
+                synchronized(stateLock) {
+                    renderFailedNormalizedHtml = renderedHtml
+                }
+            } else {
+                // content is not shown now, but next load has to render it again
+                messageShown.set(false)
+            }
+            if (currentAssignedMessage == null) {
+                view.showNoContent(currentRenderInstanceId)
+            } else {
+                showError(currentAssignedMessage, RENDER_PROCESS_GONE_ERROR, currentRenderInstanceId)
+            }
+            return
+        }
+        messageShown.set(false)
+        if (Exponea.isStopped) {
+            return
+        }
+        if (!isViewAttachedToWindow || !contentLoaded.get()) {
+            Logger.d(this, "InAppCB: Placeholder $placeholderId WebView recreated, content will be shown on attach")
+            return
+        }
+        Logger.i(this, "InAppCB: Placeholder $placeholderId WebView recreated, showing content again")
+        showMessage(currentAssignedMessage, currentRenderInstanceId)
     }
 
     fun onViewDetachedFromWindow() {

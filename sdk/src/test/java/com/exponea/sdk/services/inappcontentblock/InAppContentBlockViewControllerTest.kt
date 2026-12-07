@@ -23,6 +23,8 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import org.hamcrest.CoreMatchers.equalTo
+import org.hamcrest.MatcherAssert.assertThat
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -233,6 +235,178 @@ internal class InAppContentBlockViewControllerTest {
         env.drainMain()
         verify(exactly = 1) { env.view.showNoContent(any()) }
         verify(exactly = 1) { env.behaviourCallback.onNoMessageFound("placeholder_1") }
+    }
+
+    @Test
+    fun `recreated webview should render assigned content again without tracking it twice`() {
+        val block = buildMessage("block", type = "html", data = mapOf("html" to buildHtmlMessageContent()))
+        val env = QueuedMainEnv(listOf(block))
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+        verify(exactly = 1) { env.view.showHtmlContent(any(), any()) }
+
+        env.controller.onWebViewRecreated(didCrash = false) { true }
+        env.drainMain()
+
+        // render cache is dropped, so HTML has to be loaded into new WebView, not reused
+        verify(exactly = 2) { env.view.showHtmlContent(any(), any()) }
+        verify(exactly = 0) { env.view.showExistingContent(any()) }
+        verify(exactly = 1) { env.actionDispatcher.onShown("placeholder_1", block) }
+        verify(exactly = 1) { env.behaviourCallback.onMessageShown("placeholder_1", block) }
+    }
+
+    @Test
+    fun `recreated webview should not render content while view is detached`() {
+        val block = buildMessage("block", type = "html", data = mapOf("html" to buildHtmlMessageContent()))
+        val env = QueuedMainEnv(listOf(block))
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+        env.controller.onViewDetachedFromWindow()
+
+        env.controller.onWebViewRecreated(didCrash = false) { true }
+        env.drainMain()
+
+        verify(exactly = 1) { env.view.showHtmlContent(any(), any()) }
+    }
+
+    @Test
+    fun `recreated webview without recovery should report error and not render that content again`() {
+        val block = buildMessage("block", type = "html", data = mapOf("html" to buildHtmlMessageContent()))
+        val env = QueuedMainEnv(listOf(block))
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+
+        env.controller.onWebViewRecreated(didCrash = true) { false }
+        env.drainMain()
+
+        verify(exactly = 1) { env.view.showNoContent(any()) }
+        verify(exactly = 1) {
+            env.actionDispatcher.onError("placeholder_1", block, "WebView render process gone")
+        }
+        verify(exactly = 1) {
+            env.behaviourCallback.onError("placeholder_1", block, "WebView render process gone")
+        }
+        assertThat(env.controller.assignedMessage?.id, equalTo("block"))
+
+        // same content would kill render process again
+        env.controller.onViewDetachedFromWindow()
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+
+        verify(exactly = 1) { env.view.showHtmlContent(any(), any()) }
+        verify(exactly = 0) { env.view.showExistingContent(any()) }
+        verify(exactly = 2) { env.view.showNoContent(any()) }
+        verify(exactly = 1) { env.behaviourCallback.onError(any(), any(), any()) }
+    }
+
+    @Test
+    fun `recreated webview without recovery should render content again if render process did not crash`() {
+        val block = buildMessage("block", type = "html", data = mapOf("html" to buildHtmlMessageContent()))
+        val env = QueuedMainEnv(listOf(block))
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+
+        // render process killed by system (low memory) is not a fault of content
+        env.controller.onWebViewRecreated(didCrash = false) { false }
+        env.drainMain()
+
+        verify(exactly = 1) { env.view.showHtmlContent(any(), any()) }
+        verify(exactly = 1) { env.view.showNoContent(any()) }
+        verify(exactly = 1) {
+            env.behaviourCallback.onError("placeholder_1", block, "WebView render process gone")
+        }
+
+        env.controller.loadContent(false)
+        env.drainMain()
+
+        verify(exactly = 2) { env.view.showHtmlContent(any(), any()) }
+        verify(exactly = 0) { env.view.showExistingContent(any()) }
+        verify(exactly = 1) { env.behaviourCallback.onError(any(), any(), any()) }
+
+        env.controller.onViewDetachedFromWindow()
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+
+        verify(exactly = 3) { env.view.showHtmlContent(any(), any()) }
+    }
+
+    @Test
+    fun `recreated webview should not ask for recovery while view is detached`() {
+        val block = buildMessage("block", type = "html", data = mapOf("html" to buildHtmlMessageContent()))
+        val env = QueuedMainEnv(listOf(block))
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+        env.controller.onViewDetachedFromWindow()
+        var recoveryRequests = 0
+
+        // nothing is rendered again for detached view, so render process gone must not be counted
+        repeat(5) {
+            env.controller.onWebViewRecreated(didCrash = true) {
+                recoveryRequests++
+                false
+            }
+        }
+        env.drainMain()
+
+        assertThat(recoveryRequests, equalTo(0))
+        verify(exactly = 0) { env.behaviourCallback.onError(any(), any(), any()) }
+
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+
+        verify(exactly = 2) { env.view.showHtmlContent(any(), any()) }
+    }
+
+    @Test
+    fun `recreated webview without recovery should still render changed content`() {
+        val block = buildMessage("block", type = "html", data = mapOf("html" to buildHtmlMessageContent()))
+        val fixedBlock = buildMessage("block", type = "html", data = mapOf("html" to "<html><body>ok</body></html>"))
+        val env = QueuedMainEnv(listOf(block, fixedBlock))
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+        env.controller.onWebViewRecreated(didCrash = true) { false }
+        env.drainMain()
+
+        env.controller.loadContent(false)
+        env.drainMain()
+
+        verify(exactly = 2) { env.view.showHtmlContent(any(), any()) }
+    }
+
+    @Test
+    fun `recreated webview should not repeat callbacks for placeholder without content`() {
+        val env = QueuedMainEnv(listOf(null))
+        env.controller.onViewAttachedToWindow()
+        env.drainMain()
+        verify(exactly = 1) { env.behaviourCallback.onNoMessageFound("placeholder_1") }
+
+        var recoveryRequests = 0
+        val refuseRecovery = {
+            recoveryRequests++
+            false
+        }
+        env.controller.onWebViewRecreated(didCrash = false, mayRecover = refuseRecovery)
+        env.controller.onWebViewRecreated(didCrash = true, mayRecover = refuseRecovery)
+        env.drainMain()
+
+        verify(exactly = 1) { env.behaviourCallback.onNoMessageFound("placeholder_1") }
+        verify(exactly = 1) { env.view.showNoContent(any()) }
+        verify(exactly = 0) { env.behaviourCallback.onError(any(), any(), any()) }
+        assertThat(recoveryRequests, equalTo(0))
+    }
+
+    @Test
+    fun `recreated webview should not duplicate render that is still pending`() {
+        val block = buildMessage("block", type = "html", data = mapOf("html" to buildHtmlMessageContent()))
+        val env = QueuedMainEnv(listOf(block))
+        // render is posted to main thread, WebView is recreated before it runs
+        env.controller.onViewAttachedToWindow()
+
+        env.controller.onWebViewRecreated(didCrash = false) { true }
+        env.drainMain()
+
+        verify(exactly = 1) { env.view.showHtmlContent(any(), any()) }
+        verify(exactly = 0) { env.view.showExistingContent(any()) }
     }
 
     /**

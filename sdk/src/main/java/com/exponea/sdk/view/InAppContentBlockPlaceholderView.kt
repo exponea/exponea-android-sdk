@@ -24,6 +24,7 @@ class InAppContentBlockPlaceholderView internal constructor(
 ) : RelativeLayout(context, null, 0), OnIntegrationStoppedCallback {
 
     internal lateinit var htmlContainer: ExponeaWebView
+        private set
     internal lateinit var placeholder: CardView
     private var onContentReady: ((Boolean) -> Unit)? = null
     private var onHeightUpdate: ((Int) -> Unit)? = null
@@ -31,6 +32,7 @@ class InAppContentBlockPlaceholderView internal constructor(
     private val placeholderId: String = controller.placeholderId
     internal var isReadyForHeightMeasurement: Boolean = false
         private set
+    private val renderProcessRecoveryLimiter = RenderProcessRecoveryLimiter()
 
     /**
      * Whenever a in-app content block message is handled, this callback is called, if set up.
@@ -52,18 +54,55 @@ class InAppContentBlockPlaceholderView internal constructor(
         Logger.v(this, "InAppCB: $placeholderId: View initialized")
     }
 
-    private fun registerHandlers() {
-        htmlContainer.setOnUrlCallback { url ->
+    private fun bindWebView(webView: ExponeaWebView) {
+        htmlContainer = webView
+        webView.setBackgroundColor(Color.TRANSPARENT)
+        webView.setOnUrlCallback { url ->
             Logger.v(this, "InAppCB: $placeholderId: URL $url clicked")
             controller.onUrlClick(url)
         }
-        htmlContainer.setOnPageLoadedCallback { finishSource ->
+        webView.setOnPageLoadedCallback { finishSource ->
             Logger.v(
                 this,
                 "InAppCB: $placeholderId: HTML content has been fully loaded with finishSource=$finishSource"
             )
             notifyContentReadyListener(true, ContentReadyFinishSourceValue(finishSource))
         }
+        webView.setOnRenderProcessGoneCallback { goneWebView, didCrash ->
+            onRenderProcessGone(goneWebView, didCrash)
+        }
+    }
+
+    private fun onRenderProcessGone(goneWebView: ExponeaWebView, didCrash: Boolean) {
+        if (goneWebView.visibility == VISIBLE) {
+            // content is rendered again or replaced by no content, both notify content-ready state
+            isReadyForHeightMeasurement = false
+        }
+        // placeholder must not keep reference to destroyed WebView, even if content is not recovered
+        val newWebView = goneWebView.recreateInParent()
+        if (newWebView == null) {
+            Logger.e(this, "InAppCB: $placeholderId: WebView has no parent, unable to recover content")
+            controller.onWebViewRecreated(didCrash) { false }
+            return
+        }
+        bindWebView(newWebView)
+        Logger.w(this, "InAppCB: $placeholderId: WebView render process gone, WebView has been recreated")
+        // limiter is asked only if there is content to be rendered again, so render process gone
+        // while placeholder shows nothing (e.g. it is detached) does not use up the recoveries
+        controller.onWebViewRecreated(didCrash) {
+            renderProcessRecoveryLimiter.tryRecover().also { recoverContent ->
+                if (!recoverContent) {
+                    Logger.e(
+                        this,
+                        "InAppCB: $placeholderId: WebView render process gone too many times, " +
+                            "content will not be shown"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun registerHandlers() {
         this@InAppContentBlockPlaceholderView.addOnLayoutChangeListener { viewInstance, _, _, _, _, _, _, _, _ ->
             Logger.v(this, "InAppCB: $placeholderId: View layout changed")
             if (!isReadyForHeightMeasurement) {
@@ -100,8 +139,7 @@ class InAppContentBlockPlaceholderView internal constructor(
         val viewBinding = InappContentBlockPlaceholderBinding.bind(
             View.inflate(context, R.layout.inapp_content_block_placeholder, this)
         )
-        this.htmlContainer = viewBinding.contentBlockWebview
-        this.htmlContainer.setBackgroundColor(Color.TRANSPARENT)
+        bindWebView(viewBinding.contentBlockWebview)
         this.placeholder = viewBinding.contentBlockPlaceholder
         applyVisibilityMode(PlaceholderVisibilityMode.INIT)
     }

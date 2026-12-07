@@ -553,6 +553,14 @@ This section provides helpful pointers for troubleshooting in-app content blocks
 
 - To reduce the number of API calls and fetching time of in-app content blocks, the SDK caches the images contained in content blocks. Once the SDK downloads an image, an image with the same URL may not be downloaded again. If a content block contains a new image with the same URL as a previously used image, the previous image is displayed since it was already cached. For this reason, we recommend always using different URLs for different images.
 
+### In-app content block disappears or the app closes when the WebView renderer stops
+
+The SDK renders HTML in-app content blocks in its own `WebView`. Android can stop the process that renders web content at any time, for example when the device is low on memory. The SDK then replaces its `WebView` and shows the in-app content block again.
+
+> ❗️
+>
+> Don't set or wrap the `WebViewClient` of a `WebView` created by the SDK, and don't call `destroy()` on it. A custom client receives the `onRenderProcessGone` event instead of the SDK, so the SDK can't show the in-app content block again, and Android closes the app if the client doesn't handle the event.
+
 ### Log messages
 
 While troubleshooting in-app content block issues, you can find useful information in the messages logged by the SDK at verbose log level. Look for messages similar to the ones below:

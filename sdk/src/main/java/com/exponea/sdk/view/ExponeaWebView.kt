@@ -1,15 +1,19 @@
 package com.exponea.sdk.view
 
 import android.content.Context
+import android.os.Build
 import android.util.AttributeSet
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.RequiresApi
 import com.exponea.sdk.Exponea
 import com.exponea.sdk.util.LocalResourceUrlMapper
 import com.exponea.sdk.util.Logger
@@ -41,7 +45,12 @@ public class ExponeaWebView : WebView {
         init()
     }
 
-    private companion object {
+    internal companion object {
+        /**
+         * Maximum number of recent WebView recreations per host after the render process is gone.
+         * Protects against content that crashes the renderer repeatedly, see [RenderProcessRecoveryLimiter].
+         */
+        internal const val MAX_RENDER_PROCESS_RECOVERIES = 3
         private const val PAGE_RENDER_FALLBACK_TIMEOUT = 200L
         private const val PAGE_RENDER_SOURCE_VISUAL_STATE = "webview_visual_state"
         private const val PAGE_RENDER_SOURCE_TIMEOUT = "webview_timeout"
@@ -49,6 +58,8 @@ public class ExponeaWebView : WebView {
 
     private var onUrlClickCallback: ((String) -> Unit)? = null
     internal var onPageLoadedCallback: ((String) -> Unit)? = null
+    private var onRenderProcessGoneCallback: ((ExponeaWebView, Boolean) -> Unit)? = null
+    private var isDestroyed = false
     private val loadedHtmlCrc = AtomicInteger()
     private val pageRenderRequestCounter = AtomicInteger()
     private val pendingPageRenderRequest = AtomicReference<Int?>(null)
@@ -91,6 +102,84 @@ public class ExponeaWebView : WebView {
                     createResourceResponse(url)
                 } ?: super.shouldInterceptRequest(view, request)
             }
+
+            @RequiresApi(Build.VERSION_CODES.O)
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                handleRenderProcessGone(detail?.didCrash())
+                // Returning false would kill the whole application
+                return true
+            }
+        }
+    }
+
+    internal fun handleRenderProcessGone(didCrash: Boolean?) {
+        Logger.e(this, "[HTML] WebView render process is gone (didCrash=$didCrash), WebView cannot be used anymore")
+        // Pending render must not report content as rendered from a dead WebView
+        pendingPageRenderRequest.set(null)
+        onRenderProcessGoneCallback?.let { callback ->
+            runCatching {
+                // unknown reason is not blamed on content, see callback documentation
+                callback.invoke(this, didCrash == true)
+            }.onFailure {
+                Logger.e(this, "[HTML] WebView recovery failed", it)
+            }
+        }
+        // Dead WebView must not be used anymore; no-op if callback already replaced it
+        removeFromParentAndDestroy()
+    }
+
+    /**
+     * Registers callback invoked when WebView render process has been gone.
+     * Callback is responsible to replace this WebView instance (see [recreateInParent]),
+     * otherwise WebView is only removed from view hierarchy and destroyed.
+     * Callback gets gone WebView and `didCrash` flag: true if render process crashed (shown content
+     * may be the reason), false if it was killed by system (typically to reclaim memory).
+     */
+    internal fun setOnRenderProcessGoneCallback(callback: ((ExponeaWebView, didCrash: Boolean) -> Unit)?) {
+        onRenderProcessGoneCallback = callback
+    }
+
+    /**
+     * Creates new instance of WebView and puts it into parent in place of this instance, which is destroyed.
+     * Callbacks are not copied, caller has to register them for new instance.
+     * Returns null if this instance has no parent.
+     */
+    internal fun recreateInParent(): ExponeaWebView? {
+        val parentView = parent as? ViewGroup ?: run {
+            removeFromParentAndDestroy()
+            return null
+        }
+        val newWebView = ExponeaWebView(context)
+        newWebView.id = id
+        newWebView.visibility = visibility
+        val index = parentView.indexOfChild(this)
+        val params = layoutParams
+        removeFromParentAndDestroy()
+        if (params != null) {
+            parentView.addView(newWebView, index, params)
+        } else {
+            parentView.addView(newWebView, index)
+        }
+        return newWebView
+    }
+
+    private fun removeFromParentAndDestroy() {
+        if (isDestroyed) {
+            return
+        }
+        isDestroyed = true
+        onRenderProcessGoneCallback = null
+        onUrlClickCallback = null
+        onPageLoadedCallback = null
+        runCatching {
+            (parent as? ViewGroup)?.removeView(this)
+        }.onFailure {
+            Logger.e(this, "[HTML] Unable to remove WebView from parent", it)
+        }
+        runCatching {
+            destroy()
+        }.onFailure {
+            Logger.e(this, "[HTML] Unable to destroy WebView", it)
         }
     }
 
@@ -135,6 +224,9 @@ public class ExponeaWebView : WebView {
             Logger.v(this, "[HTML] WebView wants to load same HTML content, skipping redundant reload")
             return
         }
+        // New navigation replaces a pending blank reset, its onPageFinished (also reported as about:blank)
+        // belongs to this content and must not be skipped
+        skipNextPageLoad = false
         loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
 

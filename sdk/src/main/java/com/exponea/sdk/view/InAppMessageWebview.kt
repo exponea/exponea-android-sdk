@@ -33,25 +33,27 @@ internal class InAppMessageWebview(
             InAppMessageView {
     private var onDismiss: ((Boolean, InAppMessagePayloadButton?) -> Unit)? = onDismiss
     private var onError: ((String) -> Unit)? = onError
-    private var webView: ExponeaWebView
+    internal var webView: ExponeaWebView
+        private set
     private var userInteraction = false
+    private var dismissedByError = false
+    private var dismissed = false
+    private val renderProcessRecoveryLimiter = RenderProcessRecoveryLimiter()
 
     override val isPresented: Boolean
         get() = isShowing
 
     init {
         webView = contentView.findViewById(R.id.content_html)
-        webView.setBackgroundColor(Color.TRANSPARENT)
-        webView.setOnUrlCallback { url ->
-            handleActionClick(url)
-        }
+        bindWebView(webView)
         Exponea.deintegration.registerForIntegrationStopped(this)
         setOnDismissListener {
+            dismissed = true
             Exponea.deintegration.unregisterForIntegrationStopped(this)
             if (Exponea.isStopped) {
                 return@setOnDismissListener
             }
-            if (!userInteraction) {
+            if (!userInteraction && !dismissedByError) {
                 this.onDismiss?.invoke(false, null)
             }
         }
@@ -63,6 +65,41 @@ internal class InAppMessageWebview(
             Logger.w(this, "[HTML] Message has invalid payload, canceling of message presentation")
             this.onError?.invoke("Invalid HTML or empty")
         }
+    }
+
+    private fun bindWebView(target: ExponeaWebView) {
+        webView = target
+        target.setBackgroundColor(Color.TRANSPARENT)
+        target.setOnUrlCallback { url ->
+            handleActionClick(url)
+        }
+        target.setOnRenderProcessGoneCallback { goneWebView, _ ->
+            onRenderProcessGone(goneWebView)
+        }
+    }
+
+    private fun onRenderProcessGone(goneWebView: ExponeaWebView) {
+        if (dismissed) {
+            // message is not shown anymore, WebView is only destroyed
+            Logger.d(this, "[HTML] WebView render process gone for dismissed in-app message")
+            return
+        }
+        val newWebView = if (renderProcessRecoveryLimiter.tryRecover()) {
+            goneWebView.recreateInParent()
+        } else {
+            null
+        }
+        val html = normalizedResult.html
+        if (newWebView == null || html == null) {
+            Logger.e(this, "[HTML] WebView render process gone, in-app message cannot be shown anymore")
+            dismissedByError = true
+            this.onError?.invoke("WebView render process gone")
+            dismiss()
+            return
+        }
+        Logger.w(this, "[HTML] WebView render process gone, WebView has been recreated")
+        bindWebView(newWebView)
+        newWebView.loadData(html)
     }
 
     internal fun handleActionClick(url: String?) {

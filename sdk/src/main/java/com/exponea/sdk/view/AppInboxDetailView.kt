@@ -9,6 +9,7 @@ import android.widget.RelativeLayout
 import android.widget.TextView
 import com.exponea.sdk.R
 import com.exponea.sdk.databinding.MessageInboxDetailBinding
+import com.exponea.sdk.util.Logger
 
 class AppInboxDetailView@JvmOverloads constructor(
     context: Context,
@@ -25,6 +26,8 @@ class AppInboxDetailView@JvmOverloads constructor(
     public lateinit var imageView: ImageView
     public lateinit var htmlContainer: RelativeLayout
     public lateinit var webView: ExponeaWebView
+    private val renderProcessRecoveryLimiter = RenderProcessRecoveryLimiter()
+    private var htmlContentLoader: ((ExponeaWebView) -> Unit)? = null
 
     init {
         init()
@@ -41,9 +44,42 @@ class AppInboxDetailView@JvmOverloads constructor(
         this.actionsContainerView = viewBinding.messageDetailPushMode.messageDetailActionsContainer
         // from message_inbox_detail_html.xml
         this.htmlContainer = viewBinding.messageDetailHtmlMode.root
-        this.webView = viewBinding.messageDetailHtmlMode.messageDetailWebview
+        bindWebView(viewBinding.messageDetailHtmlMode.messageDetailWebview)
         // all modes has to be hidden before usage
         this.pushContainer.visibility = GONE
         this.htmlContainer.visibility = GONE
+    }
+
+    private fun bindWebView(target: ExponeaWebView) {
+        this.webView = target
+        target.setOnRenderProcessGoneCallback { goneWebView, _ ->
+            onRenderProcessGone(goneWebView)
+        }
+    }
+
+    /**
+     * Loads HTML content into [webView] by given [loader].
+     * Loader is invoked again with new WebView instance if WebView render process is gone.
+     */
+    internal fun showHtmlContent(loader: (ExponeaWebView) -> Unit) {
+        htmlContentLoader = loader
+        loader.invoke(webView)
+    }
+
+    private fun onRenderProcessGone(goneWebView: ExponeaWebView) {
+        // destroyed WebView must not be kept, even if content is not loaded yet or cannot be recovered
+        val newWebView = goneWebView.recreateInParent()
+        if (newWebView != null) {
+            bindWebView(newWebView)
+        }
+        val loader = htmlContentLoader ?: return
+        if (newWebView == null || !renderProcessRecoveryLimiter.tryRecover()) {
+            Logger.e(this, "[HTML] WebView render process gone, AppInbox message cannot be shown anymore")
+            htmlContentLoader = null
+            htmlContainer.visibility = GONE
+            return
+        }
+        Logger.w(this, "[HTML] WebView render process gone, WebView has been recreated")
+        loader.invoke(newWebView)
     }
 }

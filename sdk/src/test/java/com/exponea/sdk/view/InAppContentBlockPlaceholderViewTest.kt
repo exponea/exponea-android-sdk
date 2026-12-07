@@ -3,6 +3,7 @@ package com.exponea.sdk.view
 import android.content.Context
 import android.os.Looper
 import android.view.View
+import android.webkit.RenderProcessGoneDetail
 import androidx.test.core.app.ApplicationProvider
 import com.exponea.sdk.Exponea
 import com.exponea.sdk.ExponeaComponent
@@ -44,6 +45,7 @@ import com.exponea.sdk.testutil.latestInAppContentBlockTimingLog
 import com.exponea.sdk.testutil.mocks.ExponeaMockService
 import com.exponea.sdk.testutil.parseInAppContentBlockTimingLog
 import com.exponea.sdk.testutil.runInSingleThread
+import com.exponea.sdk.util.HtmlNormalizer.NormalizedResult
 import com.exponea.sdk.util.Logger
 import com.exponea.sdk.util.buildCustomerIdsCacheKey
 import io.mockk.every
@@ -59,6 +61,11 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import org.hamcrest.CoreMatchers.equalTo
+import org.hamcrest.CoreMatchers.not
+import org.hamcrest.CoreMatchers.nullValue
+import org.hamcrest.CoreMatchers.sameInstance
+import org.hamcrest.MatcherAssert.assertThat
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -145,6 +152,222 @@ internal class InAppContentBlockPlaceholderViewTest {
         Exponea.safeModeOverride = null
         Exponea.telemetry = null
         Exponea.isStopped = false
+    }
+
+    @Test
+    fun `should replace webview when render process is gone`() {
+        val placeholder = inAppContentBlockManager.getPlaceholderView(
+            "placeholder_1",
+            ApplicationProvider.getApplicationContext(),
+            InAppContentBlockPlaceholderConfiguration(true)
+        )
+        val originalWebView = placeholder.htmlContainer
+        val originalIndex = placeholder.indexOfChild(originalWebView)
+        val contentReadyStates = mutableListOf<Boolean>()
+        placeholder.setOnContentReadyListener { contentReadyStates.add(it) }
+
+        val handled = renderProcessGone(originalWebView)
+
+        assertThat(handled, equalTo(true))
+        assertThat(placeholder.htmlContainer, not(sameInstance(originalWebView)))
+        assertThat(placeholder.htmlContainer.parent, sameInstance(placeholder))
+        assertThat(placeholder.indexOfChild(placeholder.htmlContainer), equalTo(originalIndex))
+        assertThat(placeholder.indexOfChild(originalWebView), equalTo(-1))
+        assertThat(shadowOf(originalWebView).wasDestroyCalled(), equalTo(true))
+        // callbacks has to be registered for new instance
+        placeholder.htmlContainer.onPageLoadedCallback?.invoke("webview_visual_state")
+        assertThat(contentReadyStates, equalTo(listOf(true)))
+    }
+
+    @Test
+    fun `should not notify anything when render process is gone without rendered content`() {
+        val placeholder = inAppContentBlockManager.getPlaceholderView(
+            "placeholder_1",
+            ApplicationProvider.getApplicationContext(),
+            InAppContentBlockPlaceholderConfiguration(true)
+        )
+        val contentReadyStates = mutableListOf<Boolean>()
+        placeholder.setOnContentReadyListener { contentReadyStates.add(it) }
+
+        repeat(ExponeaWebView.MAX_RENDER_PROCESS_RECOVERIES + 1) {
+            renderProcessGone(placeholder.htmlContainer)
+        }
+
+        assertThat(contentReadyStates, equalTo(emptyList()))
+        // placeholder must not keep reference to destroyed WebView
+        assertThat(shadowOf(placeholder.htmlContainer).wasDestroyCalled(), equalTo(false))
+        assertThat(placeholder.htmlContainer.parent, sameInstance(placeholder))
+    }
+
+    @Test
+    @LooperMode(LooperMode.Mode.LEGACY)
+    fun `should report error and show no content when render process is gone too many times`() =
+        runInSingleThread { idleThreads ->
+            val shown = showHtmlPlaceholder(idleThreads)
+            val placeholder = shown.placeholder
+
+            repeat(ExponeaWebView.MAX_RENDER_PROCESS_RECOVERIES) {
+                val goneWebView = placeholder.htmlContainer
+                renderProcessGone(goneWebView)
+                idleThreads()
+                // content is loaded into new WebView
+                assertThat(placeholder.htmlContainer, not(sameInstance(goneWebView)))
+                assertThat(shadowOf(placeholder.htmlContainer).lastLoadDataWithBaseURL.data, equalTo(shown.html))
+                assertThat(placeholder.htmlContainer.visibility, equalTo(View.VISIBLE))
+            }
+            assertThat(shown.errors, equalTo(emptyList()))
+            assertThat(shown.contentReadyStates, equalTo(emptyList()))
+            val lastWebView = placeholder.htmlContainer
+            renderProcessGone(lastWebView)
+            idleThreads()
+
+            assertThat(shown.errors, equalTo(listOf("WebView render process gone")))
+            assertThat(shown.contentReadyStates, equalTo(listOf(false)))
+            assertThat(placeholder.htmlContainer.visibility, equalTo(View.GONE))
+            assertThat(shadowOf(lastWebView).wasDestroyCalled(), equalTo(true))
+            // placeholder must not keep reference to destroyed WebView and content is not loaded again
+            assertThat(shadowOf(placeholder.htmlContainer).wasDestroyCalled(), equalTo(false))
+            assertThat(shadowOf(placeholder.htmlContainer).lastLoadDataWithBaseURL, nullValue())
+        }
+
+    @Test
+    @LooperMode(LooperMode.Mode.LEGACY)
+    fun `should not show content anymore when render process crashed too many times`() =
+        runInSingleThread { idleThreads ->
+            val shown = showHtmlPlaceholder(idleThreads)
+            val placeholder = shown.placeholder
+            repeat(ExponeaWebView.MAX_RENDER_PROCESS_RECOVERIES + 1) {
+                renderProcessGone(placeholder.htmlContainer, didCrash = true)
+                idleThreads()
+            }
+            assertThat(shown.errors, equalTo(listOf("WebView render process gone")))
+
+            // same content would crash render process again
+            placeholder.controller.onViewDetachedFromWindow()
+            placeholder.controller.onViewAttachedToWindow()
+            idleThreads()
+
+            assertThat(shadowOf(placeholder.htmlContainer).lastLoadDataWithBaseURL, nullValue())
+            assertThat(placeholder.htmlContainer.visibility, equalTo(View.GONE))
+            assertThat(shown.errors, equalTo(listOf("WebView render process gone")))
+        }
+
+    @Test
+    @LooperMode(LooperMode.Mode.LEGACY)
+    fun `should show content again when render process was killed too many times`() =
+        runInSingleThread { idleThreads ->
+            val shown = showHtmlPlaceholder(idleThreads)
+            val placeholder = shown.placeholder
+            repeat(ExponeaWebView.MAX_RENDER_PROCESS_RECOVERIES + 1) {
+                renderProcessGone(placeholder.htmlContainer, didCrash = false)
+                idleThreads()
+            }
+            assertThat(shown.errors, equalTo(listOf("WebView render process gone")))
+            assertThat(placeholder.htmlContainer.visibility, equalTo(View.GONE))
+
+            // render process killed by system (low memory) is not a fault of content
+            placeholder.controller.onViewDetachedFromWindow()
+            placeholder.controller.onViewAttachedToWindow()
+            idleThreads()
+
+            assertThat(shadowOf(placeholder.htmlContainer).lastLoadDataWithBaseURL.data, equalTo(shown.html))
+            assertThat(placeholder.htmlContainer.visibility, equalTo(View.VISIBLE))
+            assertThat(shown.errors, equalTo(listOf("WebView render process gone")))
+        }
+
+    @Test
+    @LooperMode(LooperMode.Mode.LEGACY)
+    fun `should not count render process gone while placeholder is detached`() =
+        runInSingleThread { idleThreads ->
+            val shown = showHtmlPlaceholder(idleThreads)
+            val placeholder = shown.placeholder
+            placeholder.controller.onViewDetachedFromWindow()
+            repeat(ExponeaWebView.MAX_RENDER_PROCESS_RECOVERIES + 1) {
+                val goneWebView = placeholder.htmlContainer
+                renderProcessGone(goneWebView, didCrash = true)
+                idleThreads()
+                // WebView is replaced, but nothing is rendered for detached placeholder
+                assertThat(placeholder.htmlContainer, not(sameInstance(goneWebView)))
+                assertThat(shadowOf(placeholder.htmlContainer).lastLoadDataWithBaseURL, nullValue())
+            }
+            assertThat(shown.errors, equalTo(emptyList()))
+
+            placeholder.controller.onViewAttachedToWindow()
+            idleThreads()
+            assertThat(shadowOf(placeholder.htmlContainer).lastLoadDataWithBaseURL.data, equalTo(shown.html))
+
+            // all recoveries are still available for shown content
+            repeat(ExponeaWebView.MAX_RENDER_PROCESS_RECOVERIES) {
+                renderProcessGone(placeholder.htmlContainer, didCrash = true)
+                idleThreads()
+                assertThat(shadowOf(placeholder.htmlContainer).lastLoadDataWithBaseURL.data, equalTo(shown.html))
+                assertThat(placeholder.htmlContainer.visibility, equalTo(View.VISIBLE))
+            }
+            assertThat(shown.errors, equalTo(emptyList()))
+        }
+
+    private class ShownHtmlPlaceholder(
+        val placeholder: InAppContentBlockPlaceholderView,
+        val html: String,
+        val errors: List<String>,
+        val contentReadyStates: List<Boolean>
+    )
+
+    /**
+     * Shows HTML content block in placeholder; [ShownHtmlPlaceholder.errors] and
+     * [ShownHtmlPlaceholder.contentReadyStates] collect what is notified after that.
+     */
+    private fun showHtmlPlaceholder(idleThreads: () -> Unit): ShownHtmlPlaceholder {
+        // normalized HTML is cached as by real cache, so content has the same HTML for every load
+        val normalizedHtmlCache = mutableMapOf<String, NormalizedResult>()
+        whenever(htmlCache.get(any(), any())).thenAnswer { normalizedHtmlCache[it.getArgument<String>(0)] }
+        whenever(htmlCache.set(any(), any(), any())).thenAnswer {
+            normalizedHtmlCache[it.getArgument(0)] = it.getArgument(2)
+            Unit
+        }
+        whenever(fetchManager.fetchStaticInAppContentBlocks(any(), any(), any())).thenAnswer {
+            it.getArgument<(Result<ArrayList<InAppContentBlock>?>) -> Unit>(1).invoke(
+                Result(
+                    true, arrayListOf(
+                        buildMessage("id1", type = "html", data = mapOf("html" to buildHtmlMessageContent()))
+                    )
+                )
+            )
+        }
+        inAppContentBlockManager.loadInAppContentBlockPlaceholders(emptyList())
+        val placeholder = inAppContentBlockManager.getPlaceholderView(
+            "placeholder_1",
+            ApplicationProvider.getApplicationContext(),
+            InAppContentBlockPlaceholderConfiguration(true)
+        )
+        val errors = mutableListOf<String>()
+        placeholder.behaviourCallback = object : InAppContentBlockCallback {
+            override fun onMessageShown(placeholderId: String, contentBlock: InAppContentBlock) {}
+            override fun onNoMessageFound(placeholderId: String) {}
+            override fun onError(placeholderId: String, contentBlock: InAppContentBlock?, errorMessage: String) {
+                errors.add(errorMessage)
+            }
+            override fun onCloseClicked(placeholderId: String, contentBlock: InAppContentBlock) {}
+            override fun onActionClicked(
+                placeholderId: String,
+                contentBlock: InAppContentBlock,
+                action: InAppContentBlockAction
+            ) {}
+        }
+        val contentReadyStates = mutableListOf<Boolean>()
+        placeholder.setOnContentReadyListener { contentReadyStates.add(it) }
+        // content is rendered again only for view attached to window
+        placeholder.controller.onViewAttachedToWindow()
+        idleThreads()
+        val html = shadowOf(placeholder.htmlContainer).lastLoadDataWithBaseURL.data
+        return ShownHtmlPlaceholder(placeholder, html, errors, contentReadyStates)
+    }
+
+    private fun renderProcessGone(webView: ExponeaWebView, didCrash: Boolean = false): Boolean {
+        val detail = mockk<RenderProcessGoneDetail> {
+            every { didCrash() } returns didCrash
+        }
+        return shadowOf(webView).webViewClient.onRenderProcessGone(webView, detail)
     }
 
     @Test

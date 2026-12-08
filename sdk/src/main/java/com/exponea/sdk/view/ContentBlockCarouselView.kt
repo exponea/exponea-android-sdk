@@ -1,5 +1,6 @@
 package com.exponea.sdk.view
 
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.res.Resources
@@ -7,6 +8,7 @@ import android.util.AttributeSet
 import android.widget.RelativeLayout
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.exponea.sdk.Exponea
@@ -14,6 +16,8 @@ import com.exponea.sdk.R
 import com.exponea.sdk.models.ContentBlockCarouselCallback
 import com.exponea.sdk.models.ContentBlockSelector
 import com.exponea.sdk.services.OnIntegrationStoppedCallback
+import com.exponea.sdk.services.inappcontentblock.ContentBlockCarouselAccessibilityDelegate
+import com.exponea.sdk.services.inappcontentblock.ContentBlockCarouselAdapter
 import com.exponea.sdk.services.inappcontentblock.ContentBlockCarouselViewController
 import com.exponea.sdk.services.inappcontentblock.ContentBlockCarouselViewController.Companion.DEFAULT_MAX_MESSAGES_COUNT
 import com.exponea.sdk.services.inappcontentblock.ContentBlockCarouselViewController.Companion.DEFAULT_SCROLL_DELAY
@@ -119,6 +123,9 @@ class ContentBlockCarouselView : RelativeLayout, OnIntegrationStoppedCallback {
         typedArray.recycle()
         return scrollDelay
     }
+
+    // Lint accepts only OFFSCREEN_PAGE_LIMIT_DEFAULT for offscreenPageLimit, but any value >= 1 is valid
+    @SuppressLint("WrongConstant")
     private fun init(
         context: Context,
         placeholderId: String,
@@ -142,6 +149,16 @@ class ContentBlockCarouselView : RelativeLayout, OnIntegrationStoppedCallback {
         inflate(context, R.layout.inapp_content_block_carousel, this)
         this.viewPager = findViewById(R.id.content_block_carousel_pager)
         this.viewPager.adapter = viewController.contentBlockCarouselAdapter
+        // Neighbour pages are rendered in advance, so carousel scrolls to already shown content
+        this.viewPager.offscreenPageLimit = ContentBlockCarouselAdapter.PRELOADED_PAGES
+        // Pages are rebound and moved inside of adapter without animations, see `ContentBlockCarouselAdapter`
+        (this.viewPager.getChildAt(0) as? RecyclerView)?.itemAnimator = null
+        // Carousel is the pager for accessibility services, see `ContentBlockCarouselAccessibilityDelegate`
+        ViewCompat.setImportantForAccessibility(this.viewPager, ViewCompat.IMPORTANT_FOR_ACCESSIBILITY_NO)
+        if (ViewCompat.getImportantForAccessibility(this) == ViewCompat.IMPORTANT_FOR_ACCESSIBILITY_AUTO) {
+            ViewCompat.setImportantForAccessibility(this, ViewCompat.IMPORTANT_FOR_ACCESSIBILITY_YES)
+        }
+        ViewCompat.setAccessibilityDelegate(this, ContentBlockCarouselAccessibilityDelegate(viewController))
         this.viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrollStateChanged(state: Int) {
                 super.onPageScrollStateChanged(state)
@@ -181,12 +198,25 @@ class ContentBlockCarouselView : RelativeLayout, OnIntegrationStoppedCallback {
     fun getShownIndex() = viewController.getShownIndex()
 
     fun getShownCount() = viewController.getShownCount()
-    internal fun prepareOffscreenPages(count: Int) {
-        viewPager.offscreenPageLimit = count
-    }
 
     internal fun setCurrentItem(item: Int, smoothScroll: Boolean) {
         viewPager.setCurrentItem(item, smoothScroll)
+        if (!smoothScroll) {
+            // ViewPager2 ignores request for its current item, but after change of pages in adapter
+            // another page may be on this position and it has to be shown
+            (viewPager.getChildAt(0) as? RecyclerView)?.scrollToPosition(viewPager.currentItem)
+        }
+    }
+
+    internal fun getCurrentItem(): Int = viewPager.currentItem
+
+    internal fun isScrollIdle(): Boolean = viewPager.scrollState == ViewPager2.SCROLL_STATE_IDLE
+
+    /**
+     * Returns true if pages have been changed (or not shown at all) and layout has not reflected it yet.
+     */
+    internal fun hasPendingPageChanges(): Boolean {
+        return (viewPager.getChildAt(0) as? RecyclerView)?.hasPendingAdapterUpdates() == true
     }
 
     internal fun recalculateHeightIfNeeded(onlyCurrentView: Boolean) {
@@ -251,23 +281,24 @@ class ContentBlockCarouselView : RelativeLayout, OnIntegrationStoppedCallback {
             Logger.w(this, "InAppCbCarousel: Auto-height feature disabled, inner view is not a RecyclerView")
             return result
         }
+        // Adapter positions are used, they reflect also changes of adapter that are not laid out yet
         // previous
         if (!onlyCurrentView) {
-            (innerRecyclerView.findViewHolderForLayoutPosition(
+            (innerRecyclerView.findViewHolderForAdapterPosition(
                 viewPager.currentItem - 1
             ) as? ContentBlockCarouselViewHolder)?.getContentBlockPlaceholderView()?.let {
                 result.add(it)
             }
         }
         // current
-        (innerRecyclerView.findViewHolderForLayoutPosition(
+        (innerRecyclerView.findViewHolderForAdapterPosition(
             viewPager.currentItem
         ) as? ContentBlockCarouselViewHolder)?.getContentBlockPlaceholderView()?.let {
             result.add(it)
         }
         // next
         if (!onlyCurrentView) {
-            (innerRecyclerView.findViewHolderForLayoutPosition(
+            (innerRecyclerView.findViewHolderForAdapterPosition(
                 viewPager.currentItem + 1
             ) as? ContentBlockCarouselViewHolder)?.getContentBlockPlaceholderView()?.let {
                 result.add(it)

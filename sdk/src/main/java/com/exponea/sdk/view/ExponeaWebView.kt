@@ -328,9 +328,17 @@ public class ExponeaWebView : WebView {
             }
     }
 
+    /**
+     * Replaces loaded HTML content by blank page. Does nothing if there is no HTML content to clear:
+     * `skipNextPageLoad` is able to hide only a single load of blank page, another one would keep it active
+     * and content-ready callback of next HTML content would be skipped.
+     */
     fun clearContent() {
+        if (loadedHtmlCrc.getAndSet(0) == 0) {
+            Logger.v(this, "[HTML] No HTML content to clear, skipping blank reset page")
+            return
+        }
         skipNextPageLoad = true
-        loadedHtmlCrc.set(0)
         loadUrl("about:blank")
     }
 }

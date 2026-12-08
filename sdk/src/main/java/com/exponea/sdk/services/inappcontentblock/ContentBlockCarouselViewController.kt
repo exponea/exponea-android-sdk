@@ -47,7 +47,6 @@ internal class ContentBlockCarouselViewController(
         internal const val RELOAD_PROCESS_ID = "ContentBlockCarouselView_reload"
         internal const val DEFAULT_MAX_MESSAGES_COUNT = 0
         internal const val DEFAULT_SCROLL_DELAY = 3
-        internal const val BOUNDARY_FLICKER_PRELOAD_PAGES = 2
     }
 
     private val showTrackedContentBlockIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -71,8 +70,8 @@ internal class ContentBlockCarouselViewController(
     )
 
     fun onPageScrollStateChanged(state: Int, pagerIndex: Int) {
-        // !!! `selectedBlockIndex` == `pagerIndex` - 1; always
-        // see `contentBlockCarouselAdapter` implementation for `multiplyFirstAndLastItems`
+        // !!! `pagerIndex` is position of page, `selectedBlockIndex` is index of content block
+        // see `ContentBlockCarouselAdapter` for Infinite-loop behaviour
         when (state) {
             ViewPager2.SCROLL_STATE_SETTLING -> {
                 Logger.d(this, "InAppCbCarousel: Carousel is moving to next item")
@@ -84,22 +83,17 @@ internal class ContentBlockCarouselViewController(
                 updateAutoHeight(false)
             }
             ViewPager2.SCROLL_STATE_IDLE -> {
-                if (pagerIndex >= contentBlockCarouselAdapter.itemCount - 1) {
-                    Logger.v(this, "InAppCbCarousel: Last page item reached, restarting loop from begin")
-                    moveToIndex(0, false)
-                    restartAutoScroll()
-                } else if (pagerIndex <= 0) {
-                    Logger.d(this, "InAppCbCarousel: First page item reached, restarting loop from end")
-                    moveToIndex(contentBlockCarouselAdapter.getLoadedDataCount() - 1, false)
-                    restartAutoScroll()
-                } else if (selectedBlockIndex == pagerIndex - 1) {
+                val blockIndex = contentBlockCarouselAdapter.getDataIndex(pagerIndex)
+                if (selectedBlockIndex == blockIndex) {
                     Logger.d(this, "InAppCbCarousel: Page item not changed, resuming auto scroll")
                     resumeAutoScroll()
                 } else {
                     Logger.d(this, "InAppCbCarousel: Page item changed, restarting auto scroll")
-                    moveToIndex(pagerIndex - 1, false)
+                    selectedBlockIndex = blockIndex
+                    onSelectedBlockIndexChanged()
                     restartAutoScroll()
                 }
+                recenterLoop()
                 updateAutoHeight(true)
             }
         }
@@ -126,13 +120,33 @@ internal class ContentBlockCarouselViewController(
         }
     }
 
-    internal fun moveToIndex(itemIndex: Int, smoothScroll: Boolean) {
-        carouselView.setCurrentItem(itemIndex + 1, smoothScroll)
-        if (!smoothScroll) {
-            // smoothScroll-ed update has to be updated within onPageScrollStateChanged
-            selectedBlockIndex = itemIndex
-            onSelectedBlockIndexChanged()
+    /**
+     * Keeps shown content block in the middle of looped pages, so carousel is able to scroll in both directions.
+     * Postponed, because IDLE state may come from scroll callback, where adapter must not be changed.
+     */
+    private fun recenterLoop() {
+        runOnMainThread {
+            val pagerIndex = carouselView.getCurrentItem()
+            if (!contentBlockCarouselAdapter.isLooped() ||
+                pagerIndex == ContentBlockCarouselAdapter.LOOP_CENTER_POSITION ||
+                !carouselView.isScrollIdle()
+            ) {
+                // nothing to move, or carousel is moving again and next IDLE state will handle it
+                return@runOnMainThread
+            }
+            contentBlockCarouselAdapter.recenter(pagerIndex)
+            // same page (and its view), only its position has been changed
+            carouselView.setCurrentItem(ContentBlockCarouselAdapter.LOOP_CENTER_POSITION, false)
         }
+    }
+
+    /**
+     * Shows content block at `itemIndex` immediately, without scrolling to it.
+     */
+    internal fun moveToIndex(itemIndex: Int) {
+        carouselView.setCurrentItem(contentBlockCarouselAdapter.centerOn(itemIndex), false)
+        selectedBlockIndex = itemIndex
+        onSelectedBlockIndexChanged()
     }
 
     fun reload() {
@@ -187,8 +201,6 @@ internal class ContentBlockCarouselViewController(
                         contentBlock.deepCopy()
                     }.logOnExceptionWithResult().returnOnException { contentBlock }
                 }
-                // Keys are computed here to keep hashing of (possibly large) HTML off the main thread
-                val limitedContentBlockKeys = limitedContentBlocks.map { ContentBlockItemKey.of(it) }
                 limitedContentBlocks.forEach {
                     InAppContentBlockTiming.log(
                         contentBlockId = it.id,
@@ -204,15 +216,8 @@ internal class ContentBlockCarouselViewController(
                     }
                     // cleared only for applied reload; outdated one must not reset tracking of shown data
                     showTrackedContentBlockIds.clear()
-                    contentBlockCarouselAdapter.updateData(limitedContentBlocks, limitedContentBlockKeys)
-                    carouselView.prepareOffscreenPages(
-                        if (limitedContentBlocks.size > 1) {
-                            BOUNDARY_FLICKER_PRELOAD_PAGES
-                        } else {
-                            ViewPager2.OFFSCREEN_PAGE_LIMIT_DEFAULT
-                        }
-                    )
-                    moveToIndex(0, false)
+                    contentBlockCarouselAdapter.updateData(limitedContentBlocks)
+                    moveToIndex(0)
                     updateAutoHeight(true)
                     restartAutoScroll()
                     // Callbacks are invoked on background thread, as integrators may expect
@@ -402,7 +407,7 @@ internal class ContentBlockCarouselViewController(
         } else {
             (selectedBlockIndex - 1).coerceIn(0, currentData.size - 1)
         }
-        moveToIndex(nextSelectedBlockIndex, false)
+        moveToIndex(nextSelectedBlockIndex)
         notifyMessagesChanged(currentData, notifyNoMessage = false)
     }
 
@@ -489,14 +494,28 @@ internal class ContentBlockCarouselViewController(
         }
     }
 
-    private fun scrollToNext() {
+    internal fun scrollToNext() {
+        Logger.d(this, "InAppCbCarousel: Scroll to next requested")
+        scrollByPages(1)
+    }
+
+    internal fun scrollToPrevious() {
+        Logger.d(this, "InAppCbCarousel: Scroll to previous requested")
+        scrollByPages(-1)
+    }
+
+    private fun scrollByPages(pages: Int) {
         if (getShownCount() <= 1) {
             Logger.v(this, "InAppCbCarousel: Nothing to scroll to, skipping")
             return
         }
-        val nextIndex = selectedBlockIndex + 1
-        Logger.d(this, "InAppCbCarousel: Scroll to next requested ($nextIndex)")
-        moveToIndex(nextIndex, true)
+        if (carouselView.hasPendingPageChanges()) {
+            // Positions of pages are going to be changed by layout, scroll would be targeted to a wrong page
+            Logger.v(this, "InAppCbCarousel: Pages are not laid out yet, scroll is postponed")
+            return
+        }
+        // shown content block is updated within onPageScrollStateChanged
+        carouselView.setCurrentItem(carouselView.getCurrentItem() + pages, true)
     }
 
     @Suppress("MemberVisibilityCanBePrivate")

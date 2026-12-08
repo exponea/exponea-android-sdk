@@ -181,6 +181,42 @@ internal class ExponeaWebViewTest : ExponeaSDKTest() {
     }
 
     @Test
+    fun `should notify loaded content after repeated clear`() {
+        val activity = buildActivity(Activity::class.java).setup().get()
+        val webview = ExponeaWebView(activity)
+        activity.setContentView(webview)
+        var loadedContentCount = 0
+        webview.setOnPageLoadedCallback { loadedContentCount++ }
+        val finishPageLoad = {
+            shadowOf(webview).webViewClient.onPageFinished(webview, "about:blank")
+            // content-ready callback is invoked by visual state callback or by timeout
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        }
+        webview.loadData("<html><body>First</body></html>")
+        finishPageLoad()
+        assertThat(loadedContentCount, equalTo(1))
+        // content is cleared when view is detached; blank page is not notified as content
+        webview.clearContent()
+        finishPageLoad()
+        assertThat(loadedContentCount, equalTo(1))
+        // and once again when view is recycled; blank page is shown already, so nothing is loaded nor finished
+        webview.clearContent()
+        webview.loadData("<html><body>Second</body></html>")
+        finishPageLoad()
+        assertThat(loadedContentCount, equalTo(2))
+        // webview without content has nothing to clear, so next content is notified
+        val emptyWebview = ExponeaWebView(activity)
+        activity.setContentView(emptyWebview)
+        var emptyWebviewLoadedContentCount = 0
+        emptyWebview.setOnPageLoadedCallback { emptyWebviewLoadedContentCount++ }
+        emptyWebview.clearContent()
+        emptyWebview.loadData("<html><body>First</body></html>")
+        shadowOf(emptyWebview).webViewClient.onPageFinished(emptyWebview, "about:blank")
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        assertThat(emptyWebviewLoadedContentCount, equalTo(1))
+    }
+
+    @Test
     fun `should handle render process gone instead of crashing the app`() {
         val parent = FrameLayout(ApplicationProvider.getApplicationContext())
         val webview = ExponeaWebView(ApplicationProvider.getApplicationContext())

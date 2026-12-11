@@ -273,9 +273,29 @@ internal class AppInboxManagerImpl(
     }
 
     override fun fetchAppInboxItem(messageId: String, callback: (MessageItem?) -> Unit) {
+        // A delivered message does not change, a cached one needs no request
+        findCachedMessage(messageId)?.let { cached ->
+            runOnMainThread { callback.invoke(cached) }
+            return
+        }
         fetchAppInbox { messages ->
             val foundMessage = messages?.find { messageItem -> messageItem.id == messageId }
             callback.invoke(foundMessage)
+        }
+    }
+
+    /**
+     * Cached message fetched for the current cookie, null otherwise.
+     * Anonymize changes the cookie and reloads the cache. Switching customers by identifyCustomer
+     * without anonymize keeps the cookie, so the previous customer's message may still be returned.
+     */
+    private fun findCachedMessage(messageId: String): MessageItem? {
+        if (Exponea.isStopped) return null
+        val currentCookie = customerIdsRepository.get().cookie ?: return null
+        return appInboxCache.getMessages().find { cached ->
+            cached.id == messageId &&
+                cached.syncToken != null &&
+                cached.customerIds[CustomerIds.COOKIE] == currentCookie
         }
     }
 

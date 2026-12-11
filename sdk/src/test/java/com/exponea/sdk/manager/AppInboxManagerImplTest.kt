@@ -45,6 +45,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import org.hamcrest.CoreMatchers.equalTo
+import org.hamcrest.CoreMatchers.nullValue
+import org.hamcrest.MatcherAssert.assertThat
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -848,6 +851,72 @@ internal class AppInboxManagerImplTest : ExponeaSDKTest() {
         appInboxManager.fetchAppInbox {}
         idleThreads()
         assertEquals(listOf<String?>("valid_sync_token"), syncTokensSent)
+    }
+
+    @Test
+    fun `should return cached message of current customer without request`() = runInSingleThread { idleThreads ->
+        identifyCustomer(cookie = "cookie1")
+        idleThreads()
+        seedCachedInbox("valid_sync_token")
+        idleThreads()
+        var fetchCalls = 0
+        every { fetchManager.fetchAppInbox(any<ProjectConfig>(), any(), any(), any(), any(), any()) } answers {
+            fetchCalls++
+            arg<(Result<FetchError>) -> Unit>(5).invoke(Result(false, FetchError(null, "offline")))
+        }
+        var found: MessageItem? = null
+        appInboxManager.fetchAppInboxItem("id1") { found = it }
+        idleThreads()
+        assertThat(found?.id, equalTo("id1"))
+        assertThat(found?.customerIds?.get(CustomerIds.COOKIE), equalTo("cookie1"))
+        assertThat(fetchCalls, equalTo(0))
+    }
+
+    @Test
+    fun `should fetch message that is not cached`() = runInSingleThread { idleThreads ->
+        identifyCustomer(cookie = "cookie1")
+        idleThreads()
+        every { fetchManager.fetchAppInbox(any<ProjectConfig>(), any(), any(), any(), any(), any()) } answers {
+            arg<(Result<ArrayList<MessageItem>?>) -> Unit>(4).invoke(
+                Result(true, arrayListOf(buildMessage("id2", type = "push")), "valid_sync_token")
+            )
+        }
+        var found: MessageItem? = null
+        appInboxManager.fetchAppInboxItem("id2") { found = it }
+        idleThreads()
+        assertThat(found?.id, equalTo("id2"))
+        assertThat(found?.customerIds?.get(CustomerIds.COOKIE), equalTo("cookie1"))
+    }
+
+    @Test
+    fun `should return null for unknown message when fetch fails`() = runInSingleThread { idleThreads ->
+        identifyCustomer(cookie = "cookie1")
+        idleThreads()
+        seedCachedInbox("valid_sync_token")
+        idleThreads()
+        every { fetchManager.fetchAppInbox(any<ProjectConfig>(), any(), any(), any(), any(), any()) } answers {
+            arg<(Result<FetchError>) -> Unit>(5).invoke(Result(false, FetchError(null, "offline")))
+        }
+        var found: MessageItem? = buildMessage("placeholder")
+        appInboxManager.fetchAppInboxItem("unknown") { found = it }
+        idleThreads()
+        assertThat(found, nullValue())
+    }
+
+    @Test
+    fun `should not return cached message of another customer`() = runInSingleThread { idleThreads ->
+        identifyCustomer(cookie = "cookie1")
+        idleThreads()
+        seedCachedInbox("valid_sync_token")
+        idleThreads()
+        every { fetchManager.fetchAppInbox(any<ProjectConfig>(), any(), any(), any(), any(), any()) } answers {
+            arg<(Result<FetchError>) -> Unit>(5).invoke(Result(false, FetchError(null, "offline")))
+        }
+        every { customerIdsRepository.get() } returns CustomerIds().apply { this.cookie = "cookie2" }
+        var found: MessageItem? = buildMessage("placeholder")
+        appInboxManager.fetchAppInboxItem("id1") { found = it }
+        idleThreads()
+        assertThat(found, nullValue())
     }
 
     private fun seedCachedInbox(syncToken: String) {

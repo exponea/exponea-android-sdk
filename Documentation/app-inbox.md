@@ -346,7 +346,7 @@ Exponea.fetchAppInboxItem(messageId, { message ->
 })
 ```
 
-Fetching a single message triggers fetching the entire App Inbox (including incremental loading) but will retrieve the data from local storage if the App Inbox was fetched previously.
+If the message is already cached for the current customer, it is returned without a request. Otherwise, the entire App Inbox is fetched (including incremental loading).
 
 #### Mark message as read
 

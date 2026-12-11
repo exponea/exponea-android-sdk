@@ -133,6 +133,26 @@ This section provides helpful pointers for troubleshooting in-app message issues
 >
 > All log messages related to in-app message handling are prefixed with `[InApp]` to make them easier to find. Bear in mind that some supporting processes (such as image caching) are logging messages without this prefix.
 
+### Catalog loading and delivery
+
+The SDK loads the in-app message catalog from the mobile bundle (`bundle-android.json`). Catalog
+entries contain only what is needed to select a message: trigger, date filter, frequency, priority,
+delay and timeout. They have no content.
+
+When an event matches a message, the SDK requests its personalized content from the `inappmessages`
+endpoint with the message ID in `message_ids`. The server applies the customer filter and A/B test.
+If it returns no message, the customer is not eligible and the SDK tries the next matching message.
+Fetched content is kept in memory until the next catalog load. A message whose content and resources
+are not ready within 10 seconds of the triggering event is not shown.
+
+If the bundle is unreachable or does not provide the catalog, the SDK uses the full fetch
+(`inappmessages?compatibility=3` without `message_ids`), which returns all messages with content.
+The full fetch is also always used when [`inAppMessagesOfflineEnabled`](https://documentation.bloomreach.com/engagement/docs/android-sdk-configuration)
+is enabled.
+
+Look for `Fetching in-app messages with content` and `is not served to the customer` in the logs when
+diagnosing catalog behavior.
+
 ### In-app message not displayed
 
 When troubleshooting why an in-app message did not display on your device, always first make sure that the in-app message was preloaded to the device, then troubleshoot message display.
@@ -263,4 +283,3 @@ Let's look at an example of how the logs may look when displaying an in-app mess
     In-app message presented.
     ```
     Everything went well and you should see your message. It was presented in the current Activity. In case you don't see the message, it's possible that the view hierarchy changed and the message is no longer on screen. Refer to [Troubleshoot In-App Message Display Issues](#troubleshoot-in-app-message-display-issues) above for details.
-

@@ -10,5 +10,9 @@ internal interface NetworkHandler {
         body: String,
         headers: Map<String, String> = emptyMap()
     ): Call
-    fun get(url: String, authStrategy: AuthStrategy = AuthStrategy.None): Call
+    fun get(
+        url: String,
+        authStrategy: AuthStrategy = AuthStrategy.None,
+        headers: Map<String, String> = emptyMap()
+    ): Call
 }

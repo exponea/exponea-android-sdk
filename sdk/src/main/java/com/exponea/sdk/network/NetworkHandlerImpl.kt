@@ -106,8 +106,12 @@ internal class NetworkHandlerImpl(
             .build()
     )
 
-    override fun get(url: String, authStrategy: AuthStrategy) = networkClient.newCall(
-        requestBuilder(url, authStrategy)
+    override fun get(
+        url: String,
+        authStrategy: AuthStrategy,
+        headers: Map<String, String>
+    ) = networkClient.newCall(
+        requestBuilder(url, authStrategy, headers)
             .get()
             .build()
     )

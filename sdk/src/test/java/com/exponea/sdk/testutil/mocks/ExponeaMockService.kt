@@ -11,9 +11,11 @@ import com.exponea.sdk.network.ExponeaService
 import com.exponea.sdk.testutil.ExponeaMockServer
 import com.exponea.sdk.util.TokenType
 import okhttp3.Call
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mock.HttpCode.HTTP_200_OK
 import okhttp3.mock.HttpCode.HTTP_400_BAD_REQUEST
 import okhttp3.mock.MockInterceptor
@@ -25,6 +27,14 @@ internal class ExponeaMockService(
 
     private val server = ExponeaMockServer.createServer()
     private val dummyUrl = server.url("/").toString()
+
+    // A body can be read only once, but a fetch may issue several calls (e.g. in-app catalog fallback)
+    private val responseContent: Pair<MediaType?, String>? by lazy {
+        response?.let { it.contentType() to it.string() }
+    }
+
+    private fun freshResponse(): ResponseBody? =
+        responseContent?.let { (type, content) -> content.toResponseBody(type) }
 
     override fun postCampaignClick(
         integrationConfig: IntegrationConfig,
@@ -63,7 +73,8 @@ internal class ExponeaMockService(
     override fun postFetchInAppMessages(
         integrationConfig: IntegrationConfig,
         customerIds: CustomerIds,
-        ifNoneMatch: String?
+        ifNoneMatch: String?,
+        messageIds: List<String>?
     ): Call {
         return if (success) mockSuccessCall() else mockFailCall()
     }
@@ -74,7 +85,7 @@ internal class ExponeaMockService(
                 .get().or().post().or().put()
                 .url(dummyUrl)
                 .anyTimes()
-                .respond(HTTP_400_BAD_REQUEST, response)
+                .respond(HTTP_400_BAD_REQUEST, freshResponse())
         }
         val okHttpClient = OkHttpClient
             .Builder()
@@ -90,7 +101,7 @@ internal class ExponeaMockService(
                 .get().or().post().or().put()
                 .url(dummyUrl)
                 .anyTimes()
-                .respond(HTTP_200_OK, response)
+                .respond(HTTP_200_OK, freshResponse())
         }
         val okHttpClient = OkHttpClient
             .Builder()
@@ -110,7 +121,10 @@ internal class ExponeaMockService(
         return if (success) mockSuccessCall() else mockFailCall()
     }
 
-    override fun fetchStaticInAppContentBlocks(integrationConfig: IntegrationConfig): Call {
+    override fun fetchMobileBundle(
+        integrationConfig: IntegrationConfig,
+        ifNoneMatch: String?
+    ): Call {
         return if (success) mockSuccessCall() else mockFailCall()
     }
 

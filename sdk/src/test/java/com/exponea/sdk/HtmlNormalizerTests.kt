@@ -108,6 +108,64 @@ internal class HtmlNormalizerTests {
     }
 
     @Test
+    fun `collectResourceUrls finds every resource form supported by normalization`() {
+        val imageUrl = server.url(pathToImage).toString()
+        val srcsetUrl = "$imageUrl?variant=2"
+        val fontUrl = server.url(pathToFont).toString()
+        val localImageUrl = LocalResourceUrlMapper.imageUrl("https://example.com/already-local.png")
+        val rawHtml = """
+            <html><head><style>
+                @font-face { src: url('$fontUrl'); }
+                .hero { background-image: url('$imageUrl'); }
+            </style></head><body>
+                <img src="$imageUrl" srcset="$srcsetUrl 2x, $localImageUrl 3x">
+                <picture><source srcset="$srcsetUrl 1x"></picture>
+                <div style="background: url('$imageUrl'); src: url('$fontUrl')"></div>
+            </body></html>
+        """.trimIndent()
+
+        val resources = getHtmlNormalizer(rawHtml).collectResourceUrls()
+
+        assertEquals(setOf(imageUrl, srcsetUrl), resources.images)
+        assertEquals(setOf(fontUrl), resources.fonts)
+    }
+
+    @Test
+    fun `collectResourceUrls skips elements removed by normalization`() {
+        val imageUrl = server.url(pathToImage).toString()
+        val rawHtml = """
+            <html><head>
+                <title><img src="https://example.com/title.png"></title>
+                <link rel="icon" style="background: url('https://example.com/link.png')">
+                <meta name="description" style="background: url('https://example.com/meta.png')">
+                <meta name="viewport" content="width=device-width">
+            </head><body>
+                <script><img src="https://example.com/script.png"></script>
+                <iframe style="background: url('https://example.com/iframe.png')"></iframe>
+                <img src="$imageUrl">
+            </body></html>
+        """.trimIndent()
+
+        val resources = getHtmlNormalizer(rawHtml).collectResourceUrls()
+
+        assertThat(resources.images, equalTo(setOf(imageUrl)))
+    }
+
+    @Test
+    fun `collectImages does not report srcset urls`() {
+        val imageUrl = server.url(pathToImage).toString()
+        val srcsetUrl = "$imageUrl?variant=2"
+        val rawHtml = """
+            <html><body>
+                <img src="$imageUrl" srcset="$srcsetUrl 2x">
+                <picture><source srcset="$srcsetUrl 1x"></picture>
+            </body></html>
+        """.trimIndent()
+
+        assertThat(getHtmlNormalizer(rawHtml).collectImages().toSet(), equalTo(setOf(imageUrl)))
+    }
+
+    @Test
     fun test_closeButtonSingleAction() {
         val rawHtml = "<html><body>" +
                 "<div data-actiontype='close'>Close</div>" +

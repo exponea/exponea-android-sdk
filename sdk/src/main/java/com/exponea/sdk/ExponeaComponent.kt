@@ -24,6 +24,8 @@ import com.exponea.sdk.manager.InAppContentBlockManagerImpl
 import com.exponea.sdk.manager.InAppMessageManager
 import com.exponea.sdk.manager.InAppMessageManagerImpl
 import com.exponea.sdk.manager.InAppMessageTrackingDelegate
+import com.exponea.sdk.manager.MobileBundleLoader
+import com.exponea.sdk.manager.MobileBundleLoaderImpl
 import com.exponea.sdk.manager.PushNotificationSelfCheckManager
 import com.exponea.sdk.manager.PushNotificationSelfCheckManagerImpl
 import com.exponea.sdk.manager.SegmentsManager
@@ -147,7 +149,11 @@ internal class ExponeaComponent(
         ExponeaServiceImpl(ExponeaGson.instance, networkManager)
 
     // Managers
-    internal val fetchManager: FetchManager = FetchManagerImpl(exponeaService, ExponeaGson.instance)
+    internal val mobileBundleLoader: MobileBundleLoader =
+        MobileBundleLoaderImpl(exponeaService, ExponeaGson.instance)
+
+    internal val fetchManager: FetchManager =
+        FetchManagerImpl(exponeaService, ExponeaGson.instance, mobileBundleLoader)
 
     internal val backgroundTimerManager: BackgroundTimerManager = BackgroundTimerManagerImpl(
         context, exponeaConfiguration
@@ -259,7 +265,8 @@ internal class ExponeaComponent(
         inAppMessagePresenter,
         trackingConsentManager,
         integrationConfigFactory,
-        inAppMessagesETagStore
+        inAppMessagesETagStore,
+        exponeaConfiguration.inAppMessagesOfflineEnabled
     )
 
     internal val inAppContentBlockDisplayStateRepository = InAppContentBlockDisplayStateRepositoryImpl(
@@ -320,6 +327,7 @@ internal class ExponeaComponent(
     private fun performClear() {
         deviceInitiatedRepository.set(false)
         campaignRepository.clear()
+        mobileBundleLoader.clear()
         inAppMessageManager.clear()
         uniqueIdentifierRepository.clear()
         customerIdsRepository.clear()

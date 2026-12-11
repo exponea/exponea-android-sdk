@@ -129,7 +129,8 @@ internal class ExponeaServiceImpl(
     override fun postFetchInAppMessages(
         integrationConfig: IntegrationConfig,
         customerIds: CustomerIds,
-        ifNoneMatch: String?
+        ifNoneMatch: String?,
+        messageIds: List<String>?
     ) = doPost(
         integrationConfig,
         when (integrationConfig) {
@@ -140,10 +141,12 @@ internal class ExponeaServiceImpl(
             is ProjectConfig -> AuthStrategy.PublicApiKey(integrationConfig.authorization)
             is StreamConfig -> AuthStrategy.Token()
         },
-        hashMapOf(
+        hashMapOf<String, Any>(
             "customer_ids" to customerIds.toHashMap(),
             "device" to "android"
-        ),
+        ).apply {
+            if (!messageIds.isNullOrEmpty()) put("message_ids", messageIds)
+        },
         headers = ifNoneMatch?.takeIf { it.isNotBlank() }?.let {
             mapOf(IF_NONE_MATCH to it)
         } ?: emptyMap()
@@ -222,7 +225,10 @@ internal class ExponeaServiceImpl(
         )
     )
 
-    override fun fetchStaticInAppContentBlocks(integrationConfig: IntegrationConfig) = doGet(
+    override fun fetchMobileBundle(
+        integrationConfig: IntegrationConfig,
+        ifNoneMatch: String?
+    ) = doGet(
         integrationConfig,
         when (integrationConfig) {
             is ProjectConfig ->
@@ -233,7 +239,10 @@ internal class ExponeaServiceImpl(
         when (integrationConfig) {
             is ProjectConfig -> AuthStrategy.LegacyToken(integrationConfig.authorization)
             is StreamConfig -> AuthStrategy.Token()
-        }
+        },
+        headers = ifNoneMatch?.takeIf { it.isNotBlank() }?.let {
+            mapOf(IF_NONE_MATCH to it)
+        } ?: emptyMap()
     )
 
     override fun fetchPersonalizedInAppContentBlocks(
@@ -332,9 +341,11 @@ internal class ExponeaServiceImpl(
     internal fun doGet(
         integrationConfig: IntegrationConfig,
         endpoint: String,
-        authStrategy: AuthStrategy
+        authStrategy: AuthStrategy,
+        headers: Map<String, String> = emptyMap()
     ) = networkManager.get(
         integrationConfig.baseUrl + endpoint,
-        authStrategy
+        authStrategy,
+        headers
     )
 }

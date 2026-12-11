@@ -13,6 +13,7 @@ import com.exponea.sdk.models.InAppContentBlockPersonalizedData
 import com.exponea.sdk.models.InAppMessage
 import com.exponea.sdk.models.IntegrationConfig
 import com.exponea.sdk.models.MessageItem
+import com.exponea.sdk.models.MobileBundle
 import com.exponea.sdk.models.ProjectConfig
 import com.exponea.sdk.models.RecommendationsRequest
 import com.exponea.sdk.models.RecommendationsResponse
@@ -33,8 +34,10 @@ private const val HEADER_ETAG = "ETag"
 
 internal class FetchManagerImpl(
     private val api: ExponeaService,
-    private val gson: Gson
+    private val gson: Gson,
+    private val bundleLoader: MobileBundleLoader = MobileBundleLoaderImpl(api, gson)
 ) : FetchManager {
+
     /**
      * Creates Callback to read HTTP response body and parses it into standardised {com.exponea.sdk.models.Result}
      */
@@ -114,10 +117,27 @@ internal class FetchManagerImpl(
     private fun <T> parseStandardResult(response: Response, resultType: TypeToken<Result<T>>): Result<out Any?> {
         val jsonBody = response.body?.string()
         val result = parseRawResponse(response, jsonBody, resultType)
+        return toStandardResult(result, jsonBody)
+    }
+
+    /** Parses a standard [Result] body that was received with a successful HTTP status. */
+    private fun <T> parseStandardBody(jsonBody: String?, resultType: TypeToken<Result<T>>): Result<out Any?> {
+        val result: Result<out Any?> = try {
+            Result(true, gson.fromJson<Result<T>?>(jsonBody, resultType.type))
+        } catch (e: Exception) {
+            val error = FetchError(jsonBody, e.localizedMessage ?: "Unknown error")
+            Logger.e(this, "Failed to deserialize fetch response: $error")
+            Result(false, error)
+        }
+        return toStandardResult(result, jsonBody)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun toStandardResult(result: Result<out Any?>, jsonBody: String?): Result<out Any?> {
         if (result.success != true) {
             return result as Result<FetchError>
         }
-        val standardResult = result.results as? Result<T?>
+        val standardResult = result.results as? Result<*>
         if (standardResult?.success == null) {
             return Result(
                 false,
@@ -247,60 +267,162 @@ internal class FetchManagerImpl(
         onNotModified: (() -> Unit)?,
         onEtagHeader: ((String?) -> Unit)?,
         onSuccess: (Result<ArrayList<InAppMessage>>) -> Unit,
+        onFailure: (Result<FetchError>) -> Unit,
+        useCatalog: Boolean
+    ) {
+        // The bundle catalog deliberately omits render payloads, the manager requests
+        // a payload only after it has selected an entry.
+        fun fallbackToFullFetch(reason: String) {
+            Logger.d(this, "[InApp] Fetching in-app messages with content ($reason)")
+            startRequest(onFailure) {
+                fetchInAppMessagesResponse(
+                    api.postFetchInAppMessages(integrationConfig, customerIds, etag),
+                    onNotModified, onEtagHeader, onSuccess, onFailure
+                )
+            }
+        }
+        if (!useCatalog) {
+            fallbackToFullFetch("catalog disabled")
+            return
+        }
+        bundleLoader.load(integrationConfig) { bundleResult ->
+            when (bundleResult) {
+                // In-app messages must not depend on the bundle host alone, the full fetch may still work
+                is MobileBundleResult.NetworkError -> fallbackToFullFetch("bundle network error")
+                is MobileBundleResult.HttpError -> fallbackToFullFetch("bundle code=${bundleResult.code}")
+                is MobileBundleResult.Loaded -> {
+                    val bundle = try {
+                        gson.fromJson(bundleResult.body, MobileBundle::class.java)
+                    } catch (e: Exception) {
+                        Logger.e(this, "Failed to deserialize mobile bundle: ${e.localizedMessage}")
+                        null
+                    }
+                    val messages = bundle?.inAppMessages
+                    if (bundle?.success != true || messages == null) {
+                        fallbackToFullFetch("bundle without in-app message catalog")
+                    } else {
+                        // Catalog is per project, customer-scoped ETag of the full fetch does not apply
+                        onEtagHeader?.invoke(null)
+                        onSuccess(Result(true, messages))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fetchInAppMessagesResponse(
+        call: Call,
+        onNotModified: (() -> Unit)?,
+        onEtagHeader: ((String?) -> Unit)?,
+        onSuccess: (Result<ArrayList<InAppMessage>>) -> Unit,
         onFailure: (Result<FetchError>) -> Unit
     ) {
+        call.enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                // Callbacks run after the response is read, a failure while reading it must still reach onFailure
+                // (OkHttp does not call onFailure for exceptions thrown from onResponse)
+                deliverParsed(onFailure) {
+                    readInAppMessagesResponse(response, onNotModified, onEtagHeader, onSuccess, onFailure)
+                }
+            }
+
+            override fun onFailure(call: Call, e: IOException) = onFailure(parseErrorResult(e))
+        })
+    }
+
+    /** Reads [response] and returns the callback invocation for its outcome. */
+    @Suppress("UNCHECKED_CAST")
+    private fun readInAppMessagesResponse(
+        response: Response,
+        onNotModified: (() -> Unit)?,
+        onEtagHeader: ((String?) -> Unit)?,
+        onSuccess: (Result<ArrayList<InAppMessage>>) -> Unit,
+        onFailure: (Result<FetchError>) -> Unit
+    ): () -> Unit = response.use { rawResponse ->
         Logger.d(
             this,
-            "ETag debug (in-app): sending fetch, revalidation=${etag != null}, ifNoneMatch=$etag"
+            "ETag debug (in-app): response code=${rawResponse.code}, etag=${rawResponse.header(HEADER_ETAG)}"
         )
-        api.postFetchInAppMessages(integrationConfig, customerIds, etag).enqueue(
-            object : Callback {
+        if (rawResponse.code == 304) {
+            val etag = rawResponse.header(HEADER_ETAG)?.takeIf { it.isNotBlank() }
+            return@use {
+                etag?.let { onEtagHeader?.invoke(it) }
+                onNotModified?.invoke() ?: onFailure(
+                    Result(false, FetchError(null, "304 Not Modified with no cache handler"))
+                )
+            }
+        }
+        val result = parseStandardResult(rawResponse, object : TypeToken<Result<ArrayList<InAppMessage>?>>() {})
+        if (result.success == true) {
+            val etag = rawResponse.header(HEADER_ETAG)?.takeIf { it.isNotBlank() }
+            val messages = (result as Result<ArrayList<InAppMessage>?>).results ?: arrayListOf()
+            return@use {
+                onEtagHeader?.invoke(etag)
+                onSuccess(Result(true, messages))
+            }
+        }
+        return@use { onFailure(result as Result<FetchError>) }
+    }
+
+    /**
+     * Runs [read] and then the callback invocation it returns. An exception from [read] goes to [onFailure],
+     * an exception from the callback itself is not reported as a fetch failure.
+     */
+    private fun deliverParsed(onFailure: (Result<FetchError>) -> Unit, read: () -> (() -> Unit)) {
+        val deliver = try {
+            read()
+        } catch (e: Exception) {
+            onFailure(parseErrorResult(e))
+            return
+        }
+        deliver()
+    }
+
+    /**
+     * Runs [start], which creates and enqueues a request. An exception thrown before the request is enqueued
+     * goes to [onFailure], otherwise no callback would ever be called.
+     */
+    private fun startRequest(onFailure: (Result<FetchError>) -> Unit, start: () -> Unit) {
+        try {
+            start()
+        } catch (e: Exception) {
+            Logger.e(this, "Unable to start request", e)
+            onFailure(parseErrorResult(e))
+        }
+    }
+
+    override fun fetchInAppMessagePayload(
+        integrationConfig: IntegrationConfig,
+        customerIds: CustomerIds,
+        messageId: String,
+        onSuccess: (Result<InAppMessage?>) -> Unit,
+        onFailure: (Result<FetchError>) -> Unit
+    ) {
+        startRequest(onFailure) {
+            val request = api.postFetchInAppMessages(integrationConfig, customerIds, messageIds = listOf(messageId))
+            request.enqueue(object : Callback {
                 @Suppress("UNCHECKED_CAST")
-                override fun onResponse(call: Call, response: Response) {
+                override fun onResponse(call: Call, response: Response) = deliverParsed(onFailure) {
                     response.use { rawResponse ->
-                        Logger.d(
-                            this,
-                            "ETag debug (in-app): response code=${rawResponse.code}, " +
-                                    "etag=${rawResponse.header(HEADER_ETAG)}"
-                        )
-                        if (rawResponse.code == 304) {
-                            rawResponse.header(HEADER_ETAG)?.takeIf { it.isNotBlank() }
-                                ?.let { onEtagHeader?.invoke(it) }
-                            if (onNotModified != null) {
-                                Logger.d(this, "ETag debug (in-app): 304 received, notifying manager")
-                                onNotModified.invoke()
-                            } else {
-                                Logger.d(this, "ETag debug (in-app): 304 received, no handler - failing")
-                                onFailure(
-                                    Result(
-                                        false,
-                                        FetchError(null, "304 Not Modified with no cache handler")
-                                    )
-                                )
-                            }
-                            return
-                        }
                         val result = parseStandardResult(
                             rawResponse,
                             object : TypeToken<Result<ArrayList<InAppMessage>?>>() {}
                         )
-                        if (result.success == true) {
-                            val parsedResult = result as Result<ArrayList<InAppMessage>?>
-                            val messages = parsedResult.results ?: arrayListOf()
-                            onEtagHeader?.invoke(rawResponse.header(HEADER_ETAG)?.takeIf { it.isNotBlank() })
-                            Logger.d(this, "ETag debug (in-app): 200 received")
-                            onSuccess(Result(true, messages))
-                        } else {
-                            onFailure(result as Result<FetchError>)
+                        // parseStandardResult returns FetchError for every unsuccessful HTTP or API
+                        // response. Do not read it through a Result<InAppMessage> view: generic
+                        // casts are erased and that turns an ordinary network error into a crash.
+                        if (result.success != true) {
+                            return@use { onFailure(result as Result<FetchError>) }
                         }
+                        // Empty data: customer filter excluded the customer from this message
+                        val message = (result.results as? ArrayList<InAppMessage>)?.firstOrNull { it.id == messageId }
+                        return@use { onSuccess(Result(true, message)) }
                     }
                 }
 
-                override fun onFailure(call: Call, e: IOException) {
-                    onFailure(parseErrorResult(e))
-                }
-            }
-        )
+                override fun onFailure(call: Call, e: IOException) = onFailure(parseErrorResult(e))
+            })
+        }
     }
 
     override fun fetchAppInbox(
@@ -338,13 +460,28 @@ internal class FetchManagerImpl(
         onSuccess: (Result<ArrayList<InAppContentBlock>?>) -> Unit,
         onFailure: (Result<FetchError>) -> Unit
     ) {
-        api.fetchStaticInAppContentBlocks(integrationConfig).enqueue(
-            getStandardFetchCallback(
-                object : TypeToken<Result<ArrayList<InAppContentBlock>?>>() {},
-                onSuccess,
-                onFailure
-            )
-        )
+        bundleLoader.load(integrationConfig) { bundleResult ->
+            when (bundleResult) {
+                is MobileBundleResult.NetworkError -> onFailure(parseErrorResult(bundleResult.error))
+                is MobileBundleResult.HttpError -> {
+                    val error = FetchError(bundleResult.body, bundleResult.message, bundleResult.code)
+                    Logger.e(this, "Failed to fetch data: $error")
+                    onFailure(Result(false, error))
+                }
+                is MobileBundleResult.Loaded -> {
+                    val result = parseStandardBody(
+                        bundleResult.body,
+                        object : TypeToken<Result<ArrayList<InAppContentBlock>?>>() {}
+                    )
+                    @Suppress("UNCHECKED_CAST")
+                    if (result.success == true) {
+                        onSuccess(result as Result<ArrayList<InAppContentBlock>?>)
+                    } else {
+                        onFailure(result as Result<FetchError>)
+                    }
+                }
+            }
+        }
     }
 
     override fun fetchPersonalizedContentBlocks(

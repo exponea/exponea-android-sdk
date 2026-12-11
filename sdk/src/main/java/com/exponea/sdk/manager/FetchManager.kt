@@ -45,6 +45,12 @@ internal interface FetchManager {
         )
     }
 
+    /**
+     * Fetches the in-app message catalog from the mobile bundle. Catalog entries have no payload,
+     * see [fetchInAppMessagePayload]. Falls back to the full (payload including) fetch for servers
+     * without the catalog or when the bundle is unreachable. With [useCatalog] false, only the full
+     * fetch is used.
+     */
     fun fetchInAppMessages(
         integrationConfig: IntegrationConfig,
         customerIds: CustomerIds,
@@ -52,6 +58,19 @@ internal interface FetchManager {
         onNotModified: (() -> Unit)?,
         onEtagHeader: ((String?) -> Unit)?,
         onSuccess: (Result<ArrayList<InAppMessage>>) -> Unit,
+        onFailure: (Result<FetchError>) -> Unit,
+        useCatalog: Boolean = true
+    )
+
+    /**
+     * Fetches the personalized message for a catalog entry. Success with null results means
+     * the customer is not eligible (customer filter), this is not an error.
+     */
+    fun fetchInAppMessagePayload(
+        integrationConfig: IntegrationConfig,
+        customerIds: CustomerIds,
+        messageId: String,
+        onSuccess: (Result<InAppMessage?>) -> Unit,
         onFailure: (Result<FetchError>) -> Unit
     )
 

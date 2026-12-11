@@ -45,6 +45,7 @@ import com.exponea.sdk.telemetry.upload.SentryTelemetryUpload
 import com.exponea.sdk.testutil.MockFile
 import com.exponea.sdk.testutil.runInSingleThread
 import com.exponea.sdk.testutil.waitForIt
+import com.exponea.sdk.util.ExponeaGson
 import com.exponea.sdk.util.currentTimeSeconds
 import com.exponea.sdk.util.runOnBackgroundThread
 import com.exponea.sdk.view.InAppMessagePresenter
@@ -66,6 +67,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import org.hamcrest.CoreMatchers.equalTo
+import org.hamcrest.CoreMatchers.nullValue
+import org.hamcrest.MatcherAssert.assertThat
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -179,7 +183,7 @@ internal class InAppMessageManagerImplTest {
                 any()
             )
         } answers {
-            lastArg<(Result<FetchError>) -> Unit>().invoke(Result(false, FetchError(null, "error")))
+            arg<(Result<FetchError>) -> Unit>(6).invoke(Result(false, FetchError(null, "error")))
         }
         waitForIt {
             manager.reload { result ->
@@ -220,6 +224,119 @@ internal class InAppMessageManagerImplTest {
                 it()
             }
         }
+    }
+
+    @Test
+    fun `should remove expired messages from cache and skip their resources`() = runInSingleThread { idleThreads ->
+        val expired = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "expired",
+            imageUrl = "expired_image",
+            dateFilter = DateFilter(true, null, (currentTimeSeconds() - 1).toInt())
+        )
+        val valid = InAppMessageTest.buildInAppMessageWithRichstyle(id = "valid", imageUrl = "valid_image")
+        every {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+        } answers {
+            arg<(Result<List<InAppMessage>>) -> Unit>(5).invoke(Result(true, arrayListOf(expired, valid)))
+        }
+
+        manager.reload()
+        idleThreads()
+
+        verify(exactly = 1) { messagesCache.set(listOf(valid)) }
+        verify(exactly = 1) {
+            drawableCache.preload(match { it.contains("valid_image") && !it.contains("expired_image") }, any())
+        }
+    }
+
+    @Test
+    fun `should retain frequency blocked messages without preloading resources`() = runInSingleThread { idleThreads ->
+        val onlyOnce = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "only-once", frequency = InAppMessageFrequency.ONLY_ONCE.value, imageUrl = "only_once_image"
+        )
+        val oncePerVisit = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "once-per-visit", frequency = InAppMessageFrequency.ONCE_PER_VISIT.value, imageUrl = "visit_image"
+        )
+        val untilInteracted = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "until-interacted",
+            frequency = InAppMessageFrequency.UNTIL_VISITOR_INTERACTS.value,
+            imageUrl = "interacted_image"
+        )
+        val eligible = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "eligible", frequency = InAppMessageFrequency.ALWAYS.value, imageUrl = "eligible_image"
+        )
+        val now = Date()
+        manager.sessionStarted(now)
+        every { inAppMessageDisplayStateRepository.get(onlyOnce) } returns InAppMessageDisplayState(now, null)
+        every { inAppMessageDisplayStateRepository.get(oncePerVisit) } returns InAppMessageDisplayState(now, null)
+        every { inAppMessageDisplayStateRepository.get(untilInteracted) } returns InAppMessageDisplayState(null, now)
+        every { inAppMessageDisplayStateRepository.get(eligible) } returns InAppMessageDisplayState(null, null)
+        every {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+        } answers {
+            arg<(Result<List<InAppMessage>>) -> Unit>(5).invoke(
+                Result(true, arrayListOf(onlyOnce, oncePerVisit, untilInteracted, eligible))
+            )
+        }
+
+        manager.reload()
+        idleThreads()
+
+        verify(exactly = 1) { messagesCache.set(listOf(onlyOnce, oncePerVisit, untilInteracted, eligible)) }
+        verify(exactly = 1) {
+            drawableCache.preload(match {
+                it.contains("eligible_image") &&
+                    !it.contains("only_once_image") &&
+                    !it.contains("visit_image") &&
+                    !it.contains("interacted_image")
+            }, any())
+        }
+    }
+
+    @Test
+    fun `should reconsider once per visit messages for preload in new session`() = runInSingleThread { idleThreads ->
+        val message = InAppMessageTest.buildInAppMessageWithRichstyle(
+            frequency = InAppMessageFrequency.ONCE_PER_VISIT.value,
+            imageUrl = "visit_image"
+        )
+        val displayed = Date()
+        every { inAppMessageDisplayStateRepository.get(message) } returns InAppMessageDisplayState(displayed, null)
+        every {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+        } answers {
+            arg<(Result<List<InAppMessage>>) -> Unit>(5).invoke(Result(true, arrayListOf(message)))
+        }
+
+        manager.sessionStarted(displayed)
+        manager.reload()
+        idleThreads()
+        verify(exactly = 1) { drawableCache.preload(emptyList(), any()) }
+
+        manager.sessionStarted(Date(displayed.time + 1))
+        manager.reload()
+        idleThreads()
+        verify(exactly = 1) { drawableCache.preload(listOf("visit_image"), any()) }
+    }
+
+    @Test
+    fun `should prune expired cached messages after a 304 response`() = runInSingleThread { idleThreads ->
+        val expired = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "expired",
+            dateFilter = DateFilter(true, null, (currentTimeSeconds() - 1).toInt())
+        )
+        val valid = InAppMessageTest.buildInAppMessageWithRichstyle(id = "valid")
+        every { messagesCache.get() } returns listOf(expired, valid)
+        every { messagesCache.getTimestamp() } returns 1L
+        every {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+        } answers {
+            arg<() -> Unit>(3).invoke()
+        }
+
+        manager.reload()
+        idleThreads()
+
+        verify(exactly = 1) { messagesCache.set(listOf(valid)) }
     }
 
     @Test
@@ -1234,6 +1351,552 @@ internal class InAppMessageManagerImplTest {
             drawableCache.preload(arrayListOf("pending_image_url", "other_image_url_1", "other_image_url_2"), any())
         }
         confirmVerified(messagesCache, drawableCache, presenter)
+    }
+
+    @Test
+    fun `should not preload or show message for stale customer identity`() = runInSingleThread { idleThreads ->
+        val message = InAppMessageTest.buildInAppMessageWithRichstyle(imageUrl = "image_url")
+        val errorsReported = countingErrorCallback()
+
+        manager.preloadAndShow(
+            message,
+            InAppMessageShowRequest("event", emptyMap(), 0.0, 0, hashMapOf("registered" to "customer"))
+        )
+        idleThreads()
+
+        verify(exactly = 1) {
+            trackingConsentManager.trackInAppMessageError(
+                message,
+                "Another customer login while resource load",
+                CONSIDER_CONSENT
+            )
+        }
+        verify(exactly = 0) { drawableCache.preload(any(), any()) }
+        verify(exactly = 0) { fontCache.preload(any(), any()) }
+        verify(exactly = 0) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+        assertThat(errorsReported(), equalTo(1))
+    }
+
+    @Test
+    fun `should not show message when customer identity changes during preload`() = runInSingleThread { idleThreads ->
+        var currentCustomerIds = CustomerIds(cookie = "mock-cookie")
+        every { customerIdsRepository.get() } answers { currentCustomerIds }
+        val message = InAppMessageTest.buildInAppMessageWithRichstyle(imageUrl = "image_url")
+        val imagePreloadCallback = slot<(Boolean) -> Unit>()
+        val fontPreloadCallback = slot<(Boolean) -> Unit>()
+        every { drawableCache.preload(any(), capture(imagePreloadCallback)) } just Runs
+        every { fontCache.preload(any(), capture(fontPreloadCallback)) } just Runs
+        val errorsReported = countingErrorCallback()
+
+        manager.preloadAndShow(
+            message,
+            InAppMessageShowRequest("event", emptyMap(), 0.0, 0, currentCustomerIds.toHashMap())
+        )
+        idleThreads()
+        currentCustomerIds = CustomerIds(cookie = "new-cookie")
+        imagePreloadCallback.captured.invoke(true)
+        fontPreloadCallback.captured.invoke(true)
+        idleThreads()
+
+        verify(exactly = 1) { drawableCache.preload(any(), any()) }
+        verify(exactly = 1) { fontCache.preload(any(), any()) }
+        verify(exactly = 1) {
+            trackingConsentManager.trackInAppMessageError(
+                message,
+                "Another customer login while resource load",
+                CONSIDER_CONSENT
+            )
+        }
+        verify(exactly = 0) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+        assertThat(errorsReported(), equalTo(1))
+    }
+
+    /** Installs an [InAppMessageCallback] counting reported errors, returns the counter. */
+    private fun countingErrorCallback(): () -> Int {
+        var errorsReported = 0
+        Exponea.inAppMessageActionCallback = object : InAppMessageCallback {
+            override var overrideDefaultBehavior = false
+            override var trackActions = true
+            override fun inAppMessageShown(message: InAppMessage, context: Context) {}
+            override fun inAppMessageError(message: InAppMessage?, errorMessage: String, context: Context) {
+                errorsReported++
+            }
+            override fun inAppMessageClickAction(message: InAppMessage, button: InAppMessageButton, context: Context) {}
+            override fun inAppMessageCloseAction(
+                message: InAppMessage,
+                button: InAppMessageButton?,
+                interaction: Boolean,
+                context: Context
+            ) {}
+        }
+        return { errorsReported }
+    }
+
+    /** Parses [message] as the bundle catalog delivers it, without content, variant and consent fields. */
+    private fun catalogEntry(message: InAppMessage): InAppMessage {
+        val json = ExponeaGson.instance.toJsonTree(message).asJsonObject
+        listOf(
+            "message_type", "payload", "payload_html", "is_html", "is_rich_text",
+            "variant_id", "variant_name", "has_tracking_consent", "consent_category_tracking"
+        ).forEach(json::remove)
+        return ExponeaGson.instance.fromJson(json, InAppMessage::class.java)
+    }
+
+    private fun mockCachedResources() {
+        every { drawableCache.has(any()) } returns true
+        every { drawableCache.getFile(any()) } returns MockFile()
+        every { drawableCache.getDrawable(any<String>()) } returns AppCompatDrawableManager.get().getDrawable(
+            ApplicationProvider.getApplicationContext(),
+            R.drawable.in_app_message_close_button
+        )
+        every { drawableCache.getDrawable(any<Int>()) } returns AppCompatDrawableManager.get().getDrawable(
+            ApplicationProvider.getApplicationContext(),
+            R.drawable.in_app_message_close_button
+        )
+        every { fontCache.has(any()) } returns true
+        every { fontCache.getFontFile(any()) } returns MockFile()
+        every { fontCache.getTypeface(any()) } returns null
+    }
+
+    private fun mockPayloadFetch(payloads: Map<String, InAppMessage?>) {
+        mockCachedResources()
+        every {
+            fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any())
+        } answers {
+            arg<(Result<InAppMessage?>) -> Unit>(3).invoke(Result(true, payloads[thirdArg<String>()]))
+        }
+    }
+
+    @Test
+    fun `should fetch payload of selected catalog entry and show merged message`() = runInSingleThread { idleThreads ->
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+            .copy(
+                variantId = 7,
+                variantName = "Variant B",
+                rawHasTrackingConsent = false,
+                consentCategoryTracking = "payload-category"
+            )
+        val summary = catalogEntry(full)
+        assertThat(summary.consentCategoryTracking, nullValue())
+        assertThat(summary.rawHasTrackingConsent, nullValue())
+        mockPayloadFetch(mapOf(full.id to full))
+        val origin = InAppMessageShowRequest(
+            "session_start", emptyMap(), 0.0, System.currentTimeMillis(), customerIdsRepository.get().toHashMap()
+        )
+
+        manager.preloadAndShow(summary, origin)
+        idleThreads()
+        // second show uses the cached payload
+        manager.preloadAndShow(summary, origin)
+        idleThreads()
+
+        verify(exactly = 1) {
+            fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), full.id, any(), any())
+        }
+        verify(exactly = 2) {
+            presenter.show(InAppMessageType.MODAL, full.payload, any(), null, any(), any(), any(), any())
+        }
+        verify(exactly = 2) {
+            trackingConsentManager.trackInAppMessageShown(
+                match {
+                    it.variantId == 7 &&
+                        it.variantName == "Variant B" &&
+                        it.rawHasTrackingConsent == false &&
+                        it.consentCategoryTracking == "payload-category" &&
+                        it.payload == full.payload &&
+                        it.rawMessageType == full.rawMessageType &&
+                        it.isRichText == full.isRichText
+                },
+                CONSIDER_CONSENT
+            )
+        }
+    }
+
+    @Test
+    fun `should merge html payload of catalog entry`() = runInSingleThread { idleThreads ->
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(
+            type = InAppMessageType.FREEFORM,
+            frequency = InAppMessageFrequency.ALWAYS.value
+        )
+        mockPayloadFetch(mapOf(full.id to full))
+
+        manager.preloadAndShow(catalogEntry(full), freshShowRequest())
+        idleThreads()
+
+        verify(exactly = 1) {
+            trackingConsentManager.trackInAppMessageShown(
+                match { it.isHtml == true && it.payloadHtml == full.payloadHtml },
+                CONSIDER_CONSENT
+            )
+        }
+    }
+
+    @Test
+    fun `should keep selection fields of catalog entry when merging payload`() = runInSingleThread { idleThreads ->
+        // The entry was selected by its catalog fields (trigger, priority, timeout), so the shown message
+        // keeps them; only render fields (type, payload, variant, consent) come from the payload
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(
+            frequency = InAppMessageFrequency.ALWAYS.value,
+            priority = 1,
+            timeout = 99
+        )
+        val summary = catalogEntry(full.copy(priority = 7, timeout = 11))
+        mockPayloadFetch(mapOf(full.id to full))
+        val shown = slot<InAppMessage>()
+        every { trackingConsentManager.trackInAppMessageShown(capture(shown), any()) } just Runs
+        manager.preloadAndShow(summary, freshShowRequest())
+        idleThreads()
+        verify(exactly = 1) {
+            presenter.show(InAppMessageType.MODAL, full.payload, any(), null, 11L, any(), any(), any())
+        }
+        assertThat(shown.captured.priority, equalTo(7))
+        assertThat(shown.captured.timeout, equalTo(11L))
+        assertThat(shown.captured.trigger, equalTo(summary.trigger))
+        assertThat(shown.captured.payload, equalTo(full.payload))
+    }
+
+    @Test
+    fun `should not fetch payload for message that already carries content`() = runInSingleThread { idleThreads ->
+        // Offline mode and the full-fetch fallback deliver messages with content, they are shown from the
+        // cache without the payload endpoint; otherwise offline mode could never show anything
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+        mockPayloadFetch(mapOf(full.id to full))
+        manager.preloadAndShow(full, freshShowRequest())
+        idleThreads()
+        verify(exactly = 0) { fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any()) }
+        verify(exactly = 1) {
+            presenter.show(InAppMessageType.MODAL, full.payload, any(), null, any(), any(), any(), any())
+        }
+    }
+
+    private fun freshShowRequest() = InAppMessageShowRequest(
+        "session_start", emptyMap(), 0.0, System.currentTimeMillis(), customerIdsRepository.get().toHashMap()
+    )
+
+    private fun holdPayloadFetches(): MutableList<(Result<InAppMessage?>) -> Unit> {
+        mockCachedResources()
+        val pending = mutableListOf<(Result<InAppMessage?>) -> Unit>()
+        every {
+            fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any())
+        } answers {
+            pending.add(arg(3))
+        }
+        return pending
+    }
+
+    @Test
+    fun `should show nothing when payload fetch fails`() = runInSingleThread { idleThreads ->
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+        mockCachedResources()
+        every {
+            fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any())
+        } answers {
+            arg<(Result<FetchError>) -> Unit>(4).invoke(Result(false, FetchError(null, "Server error", 500)))
+        }
+        val errorsReported = countingErrorCallback()
+
+        manager.preloadAndShow(catalogEntry(full), freshShowRequest())
+        idleThreads()
+
+        verify(exactly = 0) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { trackingConsentManager.trackInAppMessageShown(any(), any()) }
+        verify(exactly = 0) { trackingConsentManager.trackInAppMessageError(any(), any(), any()) }
+        assertThat(errorsReported(), equalTo(0))
+        // A failed load does not block the next one
+        manager.preloadAndShow(catalogEntry(full), freshShowRequest())
+        idleThreads()
+        verify(exactly = 2) { fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `should drop payload loaded after customer changed`() = runInSingleThread { idleThreads ->
+        var currentCustomerIds = CustomerIds(cookie = "mock-cookie")
+        every { customerIdsRepository.get() } answers { currentCustomerIds }
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+        val pending = holdPayloadFetches()
+        val errorsReported = countingErrorCallback()
+
+        manager.preloadAndShow(catalogEntry(full), freshShowRequest())
+        idleThreads()
+        currentCustomerIds = CustomerIds(cookie = "new-cookie")
+        pending.single().invoke(Result(true, full))
+        idleThreads()
+
+        verify(exactly = 0) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { trackingConsentManager.trackInAppMessageError(any(), any(), any()) }
+        assertThat(errorsReported(), equalTo(0))
+    }
+
+    @Test
+    fun `should drop payload loaded after app went to background`() = runInSingleThread { idleThreads ->
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+        val pending = holdPayloadFetches()
+
+        manager.preloadAndShow(catalogEntry(full), freshShowRequest())
+        idleThreads()
+        ExponeaContextProvider.applicationIsForeground = false
+        pending.single().invoke(Result(true, full))
+        idleThreads()
+
+        verify(exactly = 0) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `should not track or report unmerged catalog entry for stale customer`() = runInSingleThread { idleThreads ->
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+        mockPayloadFetch(mapOf(full.id to full))
+        val errorsReported = countingErrorCallback()
+
+        manager.preloadAndShow(
+            catalogEntry(full),
+            InAppMessageShowRequest(
+                "event", emptyMap(), 0.0, System.currentTimeMillis(), hashMapOf("registered" to "x")
+            )
+        )
+        idleThreads()
+
+        verify(exactly = 0) { fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any()) }
+        verify(exactly = 0) { trackingConsentManager.trackInAppMessageError(any(), any(), any()) }
+        assertThat(errorsReported(), equalTo(0))
+    }
+
+    @Test
+    fun `should track control group response without presenting`() = runInSingleThread { idleThreads ->
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+        val controlGroup = full.copy(payload = null, payloadHtml = null, variantId = -1, variantName = "Control group")
+        mockPayloadFetch(mapOf(full.id to controlGroup))
+
+        manager.preloadAndShow(catalogEntry(full), freshShowRequest())
+        idleThreads()
+
+        verify(exactly = 0) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 1) {
+            trackingConsentManager.trackInAppMessageShown(
+                match { it.variantId == -1 && it.variantName == "Control group" },
+                CONSIDER_CONSENT
+            )
+        }
+    }
+
+    @Test
+    fun `should not show message from payload cache when frequency forbids it`() = runInSingleThread { idleThreads ->
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ONLY_ONCE.value)
+        mockPayloadFetch(mapOf(full.id to full))
+
+        manager.preloadAndShow(catalogEntry(full), freshShowRequest())
+        idleThreads()
+        every { inAppMessageDisplayStateRepository.get(any()) } returns InAppMessageDisplayState(Date(), null)
+        manager.preloadAndShow(catalogEntry(full), freshShowRequest())
+        idleThreads()
+
+        verify(exactly = 1) { fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any()) }
+        verify(exactly = 1) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `should not show message whose payload loaded too late`() = runInSingleThread { idleThreads ->
+        val full = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+        mockPayloadFetch(mapOf(full.id to full))
+        val oldRequest = InAppMessageShowRequest(
+            "session_start",
+            emptyMap(),
+            0.0,
+            System.currentTimeMillis() - InAppMessageManagerImpl.MAX_PAYLOAD_SHOW_DELAY - 1,
+            customerIdsRepository.get().toHashMap()
+        )
+
+        manager.preloadAndShow(catalogEntry(full), oldRequest)
+        idleThreads()
+
+        verify(exactly = 1) { fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any()) }
+        verify(exactly = 0) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `should skip another payload load while one is running`() = runInSingleThread { idleThreads ->
+        val first = InAppMessageTest.buildInAppMessageWithRichstyle(id = "first")
+        val second = InAppMessageTest.buildInAppMessageWithRichstyle(id = "second")
+        val pending = holdPayloadFetches()
+
+        manager.preloadAndShow(catalogEntry(first), freshShowRequest())
+        manager.preloadAndShow(catalogEntry(second), freshShowRequest())
+        idleThreads()
+
+        assertThat(pending.size, equalTo(1))
+        verifyPayloadFetchCount("second", 0)
+        pending.single().invoke(Result(true, first))
+        idleThreads()
+        manager.preloadAndShow(catalogEntry(second), freshShowRequest())
+        idleThreads()
+        verifyPayloadFetchCount("second", 1)
+    }
+
+    @Test
+    fun `should load payload again after clear while previous load was running`() = runInSingleThread { idleThreads ->
+        val message = InAppMessageTest.buildInAppMessageWithRichstyle(id = "first")
+        every { messagesCache.clear() } returns true
+        every { inAppMessageDisplayStateRepository.clear() } just Runs
+        // The first request never completes, as when reading its response fails
+        val pending = holdPayloadFetches()
+
+        manager.preloadAndShow(catalogEntry(message), freshShowRequest())
+        idleThreads()
+        manager.clear()
+        manager.preloadAndShow(catalogEntry(message), freshShowRequest())
+        idleThreads()
+
+        assertThat(pending.size, equalTo(2))
+        verifyPayloadFetchCount("first", 2)
+    }
+
+    @Test
+    fun `should load payload again when payload request cannot be started`() = runInSingleThread { idleThreads ->
+        val message = InAppMessageTest.buildInAppMessageWithRichstyle(id = "first")
+        every {
+            fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any())
+        } throws IllegalStateException("no client")
+
+        manager.preloadAndShow(catalogEntry(message), freshShowRequest())
+        idleThreads()
+        manager.preloadAndShow(catalogEntry(message), freshShowRequest())
+        idleThreads()
+
+        // The failed start does not leave the load running, the second show request tries again
+        verifyPayloadFetchCount("first", 2)
+    }
+
+    @Test
+    fun `should keep loading guard when load cleared earlier completes`() = runInSingleThread { idleThreads ->
+        val first = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "first",
+            frequency = InAppMessageFrequency.ALWAYS.value
+        )
+        val second = InAppMessageTest.buildInAppMessageWithRichstyle(id = "second")
+        val third = InAppMessageTest.buildInAppMessageWithRichstyle(id = "third")
+        every { messagesCache.clear() } returns true
+        every { inAppMessageDisplayStateRepository.clear() } just Runs
+        val pending = holdPayloadFetches()
+
+        manager.preloadAndShow(catalogEntry(first), freshShowRequest())
+        idleThreads()
+        manager.clear()
+        manager.preloadAndShow(catalogEntry(second), freshShowRequest())
+        idleThreads()
+        // The load dropped by clear completes while the load of "second" is still running
+        pending[0].invoke(Result(true, first))
+        idleThreads()
+        manager.preloadAndShow(catalogEntry(third), freshShowRequest())
+        idleThreads()
+
+        // "third" waits for "second", the stale completion must not release its guard
+        verifyPayloadFetchCount("third", 0)
+        // The stale content is neither shown nor cached
+        verify(exactly = 0) { presenter.show(any(), any(), any(), any(), any(), any(), any(), any()) }
+        pending[1].invoke(Result(true, second))
+        idleThreads()
+        // Content of "first" was not cached from the stale load, it is requested again
+        manager.preloadAndShow(catalogEntry(first), freshShowRequest())
+        idleThreads()
+        verifyPayloadFetchCount("first", 2)
+    }
+
+    private fun verifyPayloadFetchCount(messageId: String, count: Int) {
+        verify(exactly = count) {
+            fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), messageId, any(), any())
+        }
+    }
+
+    @Test
+    fun `should forget ineligible messages and payloads after reload and clear`() = runInSingleThread { idleThreads ->
+        val message = InAppMessageTest.buildInAppMessageWithRichstyle(frequency = InAppMessageFrequency.ALWAYS.value)
+        val entry = catalogEntry(message)
+        every { messagesCache.get() } returns listOf(entry)
+        every { messagesCache.clear() } returns true
+        every { inAppMessageDisplayStateRepository.clear() } just Runs
+        every {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+        } answers {
+            arg<(Result<ArrayList<InAppMessage>>) -> Unit>(5).invoke(Result(true, arrayListOf(entry)))
+        }
+        var payload: InAppMessage? = null
+        mockCachedResources()
+        every {
+            fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any())
+        } answers {
+            arg<(Result<InAppMessage?>) -> Unit>(3).invoke(Result(true, payload))
+        }
+
+        manager.preloadAndShow(entry, freshShowRequest())
+        idleThreads()
+        assertThat(manager.findMessagesByFilter("session_start", emptyMap(), null).isEmpty(), equalTo(true))
+
+        waitForIt { done -> manager.reload { done() } }
+        idleThreads()
+        assertThat(manager.findMessagesByFilter("session_start", emptyMap(), null), equalTo(listOf(entry)))
+        payload = message
+        manager.preloadAndShow(entry, freshShowRequest())
+        idleThreads()
+        manager.clear()
+        manager.preloadAndShow(entry, freshShowRequest())
+        idleThreads()
+
+        // ineligible, after reload, after clear (payload cache dropped)
+        verify(exactly = 3) { fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `should load messages with content when offline mode is enabled`() = runInSingleThread { idleThreads ->
+        val offlineManager = InAppMessageManagerImpl(
+            customerIdsRepository,
+            messagesCache,
+            fetchManager,
+            inAppMessageDisplayStateRepository,
+            drawableCache,
+            fontCache,
+            presenter,
+            trackingConsentManager,
+            projectFactory,
+            VolatileInAppMessagesETagStore(),
+            offlineEnabled = true
+        )
+        every {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any(), false)
+        } answers {
+            arg<(Result<ArrayList<InAppMessage>>) -> Unit>(5).invoke(Result(true, arrayListOf()))
+        }
+
+        waitForIt { done -> offlineManager.reload { done() } }
+        idleThreads()
+
+        verify(exactly = 1) {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any(), false)
+        }
+        verify(exactly = 0) {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any(), true)
+        }
+    }
+
+    @Test
+    fun `should show next candidate when customer is not eligible`() = runInSingleThread { idleThreads ->
+        val high = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "high", priority = 2, frequency = InAppMessageFrequency.ALWAYS.value
+        )
+        val low = InAppMessageTest.buildInAppMessageWithRichstyle(
+            id = "low", priority = 1, frequency = InAppMessageFrequency.ALWAYS.value
+        )
+        every { messagesCache.get() } returns listOf(catalogEntry(high), catalogEntry(low))
+        mockPayloadFetch(mapOf("high" to null, "low" to low))
+        val origin = InAppMessageShowRequest(
+            "session_start", emptyMap(), 0.0, System.currentTimeMillis(), customerIdsRepository.get().toHashMap()
+        )
+
+        manager.preloadAndShow(catalogEntry(high), origin)
+        idleThreads()
+
+        verify(exactly = 1) { fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), "high", any(), any()) }
+        verify(exactly = 1) { fetchManager.fetchInAppMessagePayload(any<ProjectConfig>(), any(), "low", any(), any()) }
+        verify(exactly = 1) { presenter.show(any(), low.payload, any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 0) { trackingConsentManager.trackInAppMessageError(any(), any(), any()) }
     }
 
     @Test
@@ -2470,5 +3133,98 @@ internal class InAppMessageManagerImplTest {
         assertNotNull(capturedProps)
         assertEquals("1", capturedProps["count"])
         assertTrue(capturedProps["data"]!!.isNotEmpty())
+    }
+
+    /** Holds every catalog fetch open; returns the onSuccess callbacks in call order. */
+    private fun holdCatalogFetches(): MutableList<(Result<ArrayList<InAppMessage>>) -> Unit> {
+        val pending = mutableListOf<(Result<ArrayList<InAppMessage>>) -> Unit>()
+        every {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+        } answers {
+            pending.add(arg(5))
+        }
+        return pending
+    }
+
+    private fun verifyCatalogFetchCount(count: Int) {
+        verify(exactly = count) {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `should join running reload instead of fetching again`() {
+        val pending = holdCatalogFetches()
+        val results = mutableListOf<kotlin.Result<Unit>>()
+        manager.reload { results.add(it) }
+        manager.reload { results.add(it) }
+        manager.reload(null)
+        verifyCatalogFetchCount(1)
+        assertThat(results.isEmpty(), equalTo(true))
+        pending.single().invoke(Result(true, arrayListOf()))
+        assertThat(results.size, equalTo(2))
+        assertThat(results.all { it.isSuccess }, equalTo(true))
+    }
+
+    @Test
+    fun `should fetch again after running reload finished`() {
+        val pending = holdCatalogFetches()
+        manager.reload(null)
+        pending.removeAt(0).invoke(Result(true, arrayListOf()))
+        manager.reload(null)
+        verifyCatalogFetchCount(2)
+    }
+
+    @Test
+    fun `should not join running reload of another customer`() {
+        holdCatalogFetches()
+        manager.reload(hashMapOf("cookie" to "first"))
+        manager.reload(hashMapOf("cookie" to "second"))
+        verifyCatalogFetchCount(2)
+    }
+
+    @Test
+    fun `should complete reload once after all retries failed`() {
+        every {
+            fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+        } answers {
+            arg<(Result<FetchError>) -> Unit>(6).invoke(Result(false, FetchError(null, "error")))
+        }
+        val results = mutableListOf<kotlin.Result<Unit>>()
+        manager.reload { results.add(it) }
+        assertThat(results.size, equalTo(1))
+        assertThat(results.single().isFailure, equalTo(true))
+        // Retries belong to the finished reload, the next call starts a new one
+        manager.reload { results.add(it) }
+        assertThat(results.size, equalTo(2))
+        verifyCatalogFetchCount(2 * (InAppMessageManagerImpl.MAX_RETRY_COUNT + 1))
+    }
+
+    @Test
+    fun `should not join reload started before clear`() {
+        holdCatalogFetches()
+        every { messagesCache.clear() } returns true
+        every { inAppMessageDisplayStateRepository.clear() } just Runs
+        manager.reload(null)
+        manager.clear()
+        manager.reload(null)
+        verifyCatalogFetchCount(2)
+    }
+
+    @Test
+    fun `should complete reload when processing fetched messages fails`() {
+        val pending = holdCatalogFetches()
+        every { messagesCache.set(any()) } throws IllegalStateException("cache write failed")
+        val results = mutableListOf<kotlin.Result<Unit>>()
+        manager.reload { results.add(it) }
+        manager.reload { results.add(it) }
+
+        pending.single().invoke(Result(true, arrayListOf()))
+
+        assertThat(results.size, equalTo(2))
+        assertThat(results.all { it.isFailure }, equalTo(true))
+        // The failed reload is finished, the next one fetches instead of joining it
+        manager.reload(null)
+        verifyCatalogFetchCount(2)
     }
 }

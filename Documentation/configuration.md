@@ -194,3 +194,8 @@ This page provides an overview of all configuration parameters for the SDK. You 
 * `regenerateDeviceIdOnAnonymize`
   * If `true`, `anonymize()` generates a new `device_id` for the anonymous customer.
   * Default value: `false`
+
+* `inAppMessagesOfflineEnabled`
+  * If `true`, the SDK loads all in-app messages including their content in one request instead of the mobile bundle catalog, and preloads their images and fonts. Messages can then be shown without network connection once loaded.
+  * Downloads more data than the catalog, where content is requested only for a message about to be shown.
+  * Default value: `false`

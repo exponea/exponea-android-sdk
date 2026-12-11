@@ -117,7 +117,13 @@ data class ExponeaConfiguration(
      * If true, anonymize() regenerates device_id so the new anonymous customer gets a fresh device_id.
      * Default false preserves existing behavior.
      */
-    var regenerateDeviceIdOnAnonymize: Boolean = false
+    var regenerateDeviceIdOnAnonymize: Boolean = false,
+
+    /**
+     * If true, in-app messages are loaded with their content in one request instead of the
+     * mobile bundle catalog, so they can be shown without network once cached. Disabled by default.
+     */
+    var inAppMessagesOfflineEnabled: Boolean = false
 ) {
 
     @Deprecated("Please use projectToken in integrationConfig instead")
@@ -214,7 +220,9 @@ data class ExponeaConfiguration(
         appInboxDetailImageInset: Int? = null,
         allowWebViewCookies: Boolean = false,
         manualSessionAutoClose: Boolean = true,
-        applicationId: String = APP_ID_DEFAULT_VALUE
+        applicationId: String = APP_ID_DEFAULT_VALUE,
+        // Keeps this constructor longer than the primary one, otherwise ExponeaConfiguration() is ambiguous
+        inAppMessagesOfflineEnabled: Boolean = false
     ) : this(
         integrationConfig = ProjectConfig(
             baseUrl = baseURL,
@@ -251,7 +259,8 @@ data class ExponeaConfiguration(
         appInboxDetailImageInset = appInboxDetailImageInset,
         allowWebViewCookies = allowWebViewCookies,
         manualSessionAutoClose = manualSessionAutoClose,
-        applicationId = applicationId
+        applicationId = applicationId,
+        inAppMessagesOfflineEnabled = inAppMessagesOfflineEnabled
     )
 
     /**

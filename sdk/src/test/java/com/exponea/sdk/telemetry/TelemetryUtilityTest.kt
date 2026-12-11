@@ -197,7 +197,8 @@ internal class TelemetryUtilityTest {
                     "advancedAuthEnabled" to "false [default]",
                     "allowWebViewCookies" to "false [default]",
                     "pushAccentColor" to "null [default]",
-                    "applicationId" to "default-application [default]"
+                    "applicationId" to "default-application [default]",
+                    "inAppMessagesOfflineEnabled" to "false [default]"
                 ),
                 TelemetryUtility.formatConfigurationForTracking(ExponeaConfiguration(
                     integrationConfig = ProjectConfig(projectToken = "mock_project_token"),

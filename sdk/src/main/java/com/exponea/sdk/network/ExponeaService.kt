@@ -20,10 +20,12 @@ internal interface ExponeaService {
     fun postFetchRecommendations(streamConfig: StreamConfig, recommendationsRequest: RecommendationsRequest): Call
     fun fetchConsents(integrationConfig: IntegrationConfig): Call
     fun postCampaignClick(integrationConfig: IntegrationConfig, event: Event, isCurrentCustomer: Boolean): Call
+    /** Non-empty [messageIds] limit the response to these messages (personalized payloads of catalog entries). */
     fun postFetchInAppMessages(
         integrationConfig: IntegrationConfig,
         customerIds: CustomerIds,
-        ifNoneMatch: String? = null
+        ifNoneMatch: String? = null,
+        messageIds: List<String>? = null
     ): Call
     fun postFetchAppInbox(
         integrationConfig: IntegrationConfig,
@@ -44,7 +46,10 @@ internal interface ExponeaService {
         tokenType: TokenType,
         applicationId: String
     ): Call
-    fun fetchStaticInAppContentBlocks(integrationConfig: IntegrationConfig): Call
+    fun fetchMobileBundle(
+        integrationConfig: IntegrationConfig,
+        ifNoneMatch: String? = null
+    ): Call
     fun fetchPersonalizedInAppContentBlocks(
         integrationConfig: IntegrationConfig,
         customerIds: CustomerIds,

@@ -39,7 +39,12 @@ import com.exponea.sdk.util.ensureOnBackgroundThread
 import com.exponea.sdk.util.ensureOnMainThread
 import com.exponea.sdk.util.runOnBackgroundThread
 import com.exponea.sdk.view.InAppMessagePresenter
+import java.security.MessageDigest
+import java.util.Collections
 import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class InAppMessageShowRequest(
     val eventType: String,
@@ -58,12 +63,14 @@ internal class InAppMessageManagerImpl(
     private val presenter: InAppMessagePresenter,
     private val eventManager: TrackingConsentManager,
     private val integrationConfigFactory: IntegrationConfigFactory,
-    private val etagStore: InAppMessagesETagStore
+    private val etagStore: InAppMessagesETagStore,
+    private val offlineEnabled: Boolean = false
 ) : InAppMessageManager {
     companion object {
         const val REFRESH_CACHE_AFTER = 1000 * 60 * 30 // when session is started and cache is older than this, refresh
         const val MAX_PENDING_MESSAGE_AGE = 1000 * 3 // time window to show pending message after preloading
         const val MAX_RETRY_COUNT = 3 // message fetch retry count for failure
+        const val MAX_PAYLOAD_SHOW_DELAY = 1000 * 10 // time window to show a message whose content is loaded on demand
     }
 
     private var isLoading = false
@@ -78,6 +85,16 @@ internal class InAppMessageManagerImpl(
                 .associateBy { it.eventType }
         }
     private val inAppUiPayloadBuilder = InAppRichstylePayloadBuilder(drawableCache, fontCache)
+    /** Render bodies are deliberately separate from the persisted summary catalog. */
+    private val payloadCache = ConcurrentHashMap<String, InAppMessage>()
+    /**
+     * Token of the message content load in progress, null when none runs. Only one content is loaded at a time,
+     * another show request is dropped meanwhile. A load releases only its own token, so a load dropped by [clear]
+     * cannot release a newer one.
+     */
+    private val payloadLoad = AtomicReference<Any?>(null)
+    /** Catalog entries the server returned no payload for (customer filter), keyed as [payloadCache]. */
+    private val ineligibleMessages: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     private var sessionStartDate = Date()
 
@@ -89,10 +106,60 @@ internal class InAppMessageManagerImpl(
         )
     }
 
+    /**
+     * A catalog reload that is running. Further [reload] calls for the same customer join it instead of
+     * starting another fetch, and their callbacks are completed with its result.
+     */
+    private class RunningReload(val customerIds: HashMap<String, String?>) {
+        val joinedCallbacks = mutableListOf<(Result<Unit>) -> Unit>()
+    }
+
+    private val runningReloadLock = Any()
+    private var runningReload: RunningReload? = null
+
     internal fun reload(
         customerIds: HashMap<String, String?>,
         callback: ((Result<Unit>) -> Unit)? = null,
         retryCount: Int = 0
+    ) {
+        if (retryCount > 0) {
+            // Retry of a running reload, it already owns the running state
+            performReload(customerIds, callback, retryCount)
+            return
+        }
+        val reload: RunningReload
+        synchronized(runningReloadLock) {
+            val running = runningReload
+            if (running != null && running.customerIds == customerIds) {
+                Logger.d(this, "[InApp] Messages fetch is already running, waiting for its result")
+                callback?.let(running.joinedCallbacks::add)
+                return
+            }
+            reload = RunningReload(HashMap(customerIds))
+            runningReload = reload
+        }
+        val completed = AtomicBoolean(false)
+        val completion: (Result<Unit>) -> Unit = completion@{ result ->
+            if (!completed.compareAndSet(false, true)) return@completion
+            val joined = synchronized(runningReloadLock) {
+                if (runningReload === reload) runningReload = null
+                reload.joinedCallbacks.toList().also { reload.joinedCallbacks.clear() }
+            }
+            callback?.invoke(result)
+            joined.forEach { it.invoke(result) }
+        }
+        try {
+            performReload(customerIds, completion, retryCount)
+        } catch (e: Exception) {
+            completion(Result.failure(e))
+            throw e
+        }
+    }
+
+    private fun performReload(
+        customerIds: HashMap<String, String?>,
+        callback: ((Result<Unit>) -> Unit)?,
+        retryCount: Int
     ) {
         if (!ExponeaContextProvider.applicationIsForeground) {
             Logger.d(
@@ -124,16 +191,28 @@ internal class InAppMessageManagerImpl(
             }
             trackTelemetry(result)
             if (areCustomerIdsActual(customerIds)) {
-                inAppMessagesCache.set(result.results)
+                val cachedMessages = result.results.filterNot(::isPermanentlyExpired)
+                // The catalog carries no payload revision, so payloads and eligibility
+                // are re-fetched lazily after every catalog load.
+                clearPayloadCaches()
+                inAppMessagesCache.set(cachedMessages)
                 Logger.d(this, "[InApp] In-app messages preloaded successfully")
-                preloadOnlineResourcesAsync(
-                    messages = result.results
-                )
+                preloadOnlineResourcesAsync(messages = cachedMessages.filter(::isCurrentlyPreloadable))
                 preloadFinished()
                 callback?.invoke(Result.success(Unit))
             } else {
                 preloadFinished()
                 notifyAboutObsoleteFetch(callback)
+            }
+        }
+        // The reload must always complete, otherwise later reloads for the same customer keep joining it
+        fun completeOnException(block: () -> Unit) {
+            try {
+                block()
+            } catch (e: Exception) {
+                Logger.e(this, "[InApp] Processing in-app messages fetch result failed", e)
+                preloadFinished()
+                callback?.invoke(Result.failure(e))
             }
         }
         fun handleFetchFailure(it: com.exponea.sdk.models.Result<FetchError>) {
@@ -155,25 +234,26 @@ internal class InAppMessageManagerImpl(
                 notifyAboutObsoleteFetch(callback)
             }
         }
+        fun handleNotModified() {
+            if (inAppMessagesCache.getTimestamp() > 0L) {
+                Logger.d(this, "[InApp] 304 Not Modified - using cached in-app messages")
+                handleLoadedMessages(com.exponea.sdk.models.Result(true, ArrayList(inAppMessagesCache.get())))
+            } else {
+                Logger.d(this, "[InApp] 304 Not Modified but in-app messages cache is missing")
+                etagStore.remove(cacheKey)
+                handleFetchFailure(
+                    com.exponea.sdk.models.Result(
+                        false,
+                        FetchError(null, "No cached in-app messages available for 304 response")
+                    )
+                )
+            }
+        }
         fetchManager.fetchInAppMessages(
             integrationConfig = integrationConfig,
             customerIds = customerIdsForFetch,
             etag = storedEtag,
-            onNotModified = {
-                if (inAppMessagesCache.getTimestamp() > 0L) {
-                    Logger.d(this, "[InApp] 304 Not Modified - using cached in-app messages")
-                    handleLoadedMessages(com.exponea.sdk.models.Result(true, ArrayList(inAppMessagesCache.get())))
-                } else {
-                    Logger.d(this, "[InApp] 304 Not Modified but in-app messages cache is missing")
-                    etagStore.remove(cacheKey)
-                    handleFetchFailure(
-                        com.exponea.sdk.models.Result(
-                            false,
-                            FetchError(null, "No cached in-app messages available for 304 response")
-                        )
-                    )
-                }
-            },
+            onNotModified = { completeOnException(::handleNotModified) },
             onEtagHeader = { etag ->
                 if (etag == null) {
                     etagStore.remove(cacheKey)
@@ -181,8 +261,10 @@ internal class InAppMessageManagerImpl(
                     etagStore.store(etag, cacheKey)
                 }
             },
-            onSuccess = ::handleLoadedMessages,
-            onFailure = ::handleFetchFailure
+            onSuccess = { completeOnException { handleLoadedMessages(it) } },
+            onFailure = { completeOnException { handleFetchFailure(it) } },
+            // Offline mode needs message content in the persisted cache, the catalog has none
+            useCatalog = !offlineEnabled
         )
     }
 
@@ -190,11 +272,16 @@ internal class InAppMessageManagerImpl(
         Exponea.telemetry?.reportEvent(TelemetryEvent.IN_APP_MESSAGE_FETCH, hashMapOf(
             "count" to result.results.size.toString(),
             "data" to ExponeaGson.instance.toJson(result.results.map {
-                mapOf(
-                    "type" to it.messageType.value,
-                    "isRichStyle" to it.isRichStyled,
-                    "messageId" to it.id
-                )
+                if (it.rawMessageType == null && it.isHtml == null) {
+                    // Catalog entry, its type is known only after the content is loaded
+                    mapOf("messageId" to it.id)
+                } else {
+                    mapOf(
+                        "type" to it.messageType.value,
+                        "isRichStyle" to it.isRichStyled,
+                        "messageId" to it.id
+                    )
+                }
             })
         ))
     }
@@ -207,6 +294,17 @@ internal class InAppMessageManagerImpl(
 
     private fun areCustomerIdsActual(customerIds: HashMap<String, String?>): Boolean {
         return customerIdsRepository.get().toHashMap() == customerIds
+    }
+
+    private fun payloadCacheScope(customerIds: HashMap<String, String?>): String {
+        val rawScope = "${integrationConfigFactory.integrationConfig}|${buildCustomerIdsCacheKey(customerIds)}"
+        return MessageDigest.getInstance("SHA-256").digest(rawScope.toByteArray())
+            .joinToString("") { "%02x".format(it) } + "|"
+    }
+
+    private fun clearPayloadCaches() {
+        payloadCache.clear()
+        ineligibleMessages.clear()
     }
 
     internal fun preloadStarted() {
@@ -282,47 +380,44 @@ internal class InAppMessageManagerImpl(
         this.sessionStartDate = sessionStartDate
     }
 
-    private fun loadImageUrls(messages: List<InAppMessage>): List<String> {
-        return messages
-            .flatMap { loadImageUrls(it) }
-            .distinct()
-            .filter { it.isNotBlank() }
+    private fun isPermanentlyExpired(message: InAppMessage): Boolean {
+        val dateFilter = message.dateFilter
+        return dateFilter.enabled &&
+            dateFilter.toDate != null &&
+            dateFilter.toDate < System.currentTimeMillis() / 1000
     }
 
-    private fun loadFontUrls(messages: List<InAppMessage>): List<String> {
-        return messages
-            .flatMap { loadFontUrls(it) }
-            .distinct()
-            .filter { it.isNotBlank() }
+    private fun isCurrentlyPreloadable(message: InAppMessage): Boolean {
+        return !isPermanentlyExpired(message) &&
+            message.applyFrequencyFilter(displayStateRepository.get(message), sessionStartDate)
     }
 
-    private fun loadImageUrls(message: InAppMessage): List<String> {
-        val imageURLs = ArrayList<String>()
+    private fun collectResourceUrls(messages: List<InAppMessage>): HtmlNormalizer.ResourceUrls {
+        return messages.fold(HtmlNormalizer.ResourceUrls()) { urls, message ->
+            val messageUrls = collectResourceUrls(message)
+            HtmlNormalizer.ResourceUrls(
+                images = urls.images + messageUrls.images,
+                fonts = urls.fonts + messageUrls.fonts
+            )
+        }
+    }
+
+    private fun collectResourceUrls(message: InAppMessage): HtmlNormalizer.ResourceUrls {
+        val imageUrls = mutableSetOf<String>()
+        val fontUrls = mutableSetOf<String>()
         message.payloadHtml?.let { html ->
-            imageURLs.addAll(HtmlNormalizer(drawableCache, fontCache, html).collectImages())
+            val htmlUrls = HtmlNormalizer(drawableCache, fontCache, html).collectResourceUrls()
+            imageUrls.addAll(htmlUrls.images)
+            fontUrls.addAll(htmlUrls.fonts)
         }
         message.payload?.let { payload ->
-            if (!payload.imageUrl.isNullOrEmpty()) {
-                imageURLs.add(payload.imageUrl)
-            }
-            if (!payload.closeButtonIconUrl.isNullOrEmpty()) {
-                imageURLs.add(payload.closeButtonIconUrl)
-            }
+            payload.imageUrl?.takeIf { it.isNotBlank() }?.let(imageUrls::add)
+            payload.closeButtonIconUrl?.takeIf { it.isNotBlank() }?.let(imageUrls::add)
+            payload.titleFontUrl?.takeIf { it.isNotBlank() }?.let(fontUrls::add)
+            payload.bodyFontUrl?.takeIf { it.isNotBlank() }?.let(fontUrls::add)
+            payload.buttons?.mapNotNull { it.fontUrl?.takeIf(String::isNotBlank) }?.let(fontUrls::addAll)
         }
-        return imageURLs.filter { it.isNotBlank() }.distinct()
-    }
-
-    private fun loadFontUrls(message: InAppMessage): List<String> {
-        val fontURLs = ArrayList<String>()
-        message.payloadHtml?.let { html ->
-            fontURLs.addAll(HtmlNormalizer(drawableCache, fontCache, html).collectFonts())
-        }
-        message.payload?.let { payload ->
-            payload.titleFontUrl?.let { fontURLs.add(it) }
-            payload.bodyFontUrl?.let { fontURLs.add(it) }
-            fontURLs.addAll(payload.buttons?.mapNotNull { it.fontUrl } ?: emptyList())
-        }
-        return fontURLs.filter { it.isNotBlank() }.distinct()
+        return HtmlNormalizer.ResourceUrls(imageUrls, fontUrls)
     }
 
     internal fun pickPendingMessage(): Pair<InAppMessageShowRequest, InAppMessage>? {
@@ -407,7 +502,14 @@ internal class InAppMessageManagerImpl(
             "[InApp] Picking in-app message for eventType $eventType. " +
                 "${messages.size} messages available: ${messages.map { it.name } }."
         )
+        // Messages the server did not serve to this customer are skipped until the next catalog load
+        val scope = if (ineligibleMessages.isEmpty()) {
+            ""
+        } else {
+            payloadCacheScope(customerIdsRepository.get().toHashMap())
+        }
         messages = messages.filter {
+                (scope + it.id) !in ineligibleMessages &&
                 it.applyDateFilter(System.currentTimeMillis() / 1000) &&
                 it.applyEventFilter(eventType, properties, timestamp) &&
                 it.applyFrequencyFilter(displayStateRepository.get(it), sessionStartDate)
@@ -658,22 +760,146 @@ internal class InAppMessageManagerImpl(
         val message = pickPendingMessage()
         message?.let { preloadAndShow(message.second, message.first) }
         preloadOnlineResourcesAsync(
-            messages = inAppMessagesCache.get().filter { it.id != message?.second?.id }
+            messages = inAppMessagesCache.get()
+                .filter { it.id != message?.second?.id }
+                .filter(::isCurrentlyPreloadable)
         ) {
             Logger.d(this, "[InApp] Rest of online resources has been cached: $it")
         }
     }
 
     internal fun preloadAndShow(message: InAppMessage, origin: InAppMessageShowRequest) {
+        if (customerIdsRepository.get().toHashMap() != origin.customerIds) {
+            if (message.hasPayload() || message.variantId == -1) {
+                reportStaleCustomerIdentity(message)
+            } else {
+                // Catalog entry without variant data, it must not reach tracking or the public callback
+                Logger.w(this, "[InApp] Customer changed before loading content of '${message.id}', dropping it")
+            }
+            return
+        }
+        if (!message.hasPayload() && message.variantId != -1) {
+            loadPayloadThenShow(message, origin)
+            return
+        }
+        preloadPayloadAndShow(message, origin)
+    }
+
+    private fun loadPayloadThenShow(summary: InAppMessage, origin: InAppMessageShowRequest) {
+        val key = payloadCacheScope(origin.customerIds) + summary.id
+        payloadCache[key]?.let { payload ->
+            if (ExponeaContextProvider.applicationIsForeground &&
+                areCustomerIdsActual(origin.customerIds) &&
+                summary.applyDateFilter(System.currentTimeMillis() / 1000) &&
+                summary.applyFrequencyFilter(displayStateRepository.get(summary), sessionStartDate)
+            ) {
+                preloadPayloadAndShow(payload, origin, checkShowDelay = true)
+            }
+            return
+        }
+        val loadToken = Any()
+        if (!payloadLoad.compareAndSet(null, loadToken)) {
+            Logger.i(this, "[InApp] Content of another message is loading, skipping '${summary.name}'")
+            return
+        }
+        // Releases the load, false when it was cleared meanwhile and its result is stale
+        val finishLoad = {
+            payloadLoad.compareAndSet(loadToken, null).also { isCurrent ->
+                if (!isCurrent) {
+                    Logger.i(this, "[InApp] Content load of '${summary.name}' was cleared meanwhile, dropping it")
+                }
+            }
+        }
+        try {
+            requestPayload(summary, origin, key, finishLoad)
+        } catch (e: Exception) {
+            // Neither fetch callback runs for a request that failed to start
+            payloadLoad.compareAndSet(loadToken, null)
+            Logger.e(this, "[InApp] Unable to load content of '${summary.id}'", e)
+        }
+    }
+
+    private fun requestPayload(
+        summary: InAppMessage,
+        origin: InAppMessageShowRequest,
+        key: String,
+        finishLoad: () -> Boolean
+    ) {
+        fetchManager.fetchInAppMessagePayload(
+            integrationConfigFactory.integrationConfig,
+            CustomerIds(HashMap(origin.customerIds)).apply { cookie = origin.customerIds[CustomerIds.COOKIE] },
+            summary.id,
+            onSuccess = { result ->
+                if (!finishLoad()) return@fetchInAppMessagePayload
+                if (!ExponeaContextProvider.applicationIsForeground || !areCustomerIdsActual(origin.customerIds)) {
+                    Logger.i(this, "[InApp] Content of '${summary.name}' loaded for a stale state, dropping it")
+                    return@fetchInAppMessagePayload
+                }
+                val body = result.results
+                if (body == null) {
+                    Logger.i(this, "[InApp] Message '${summary.name}' is not served to the customer, picking next")
+                    ineligibleMessages.add(key)
+                    showNextCandidate(origin)
+                    return@fetchInAppMessagePayload
+                }
+                // Selection fields come from the catalog, the variant and its render data from the payload
+                val merged = summary.copy(
+                    rawMessageType = body.rawMessageType,
+                    payload = body.payload,
+                    payloadHtml = body.payloadHtml,
+                    isHtml = body.isHtml,
+                    isRichText = body.isRichText,
+                    variantId = body.variantId,
+                    variantName = body.variantName,
+                    rawHasTrackingConsent = body.rawHasTrackingConsent,
+                    consentCategoryTracking = body.consentCategoryTracking
+                )
+                payloadCache[key] = merged
+                if (isShowRequestTooOld(origin)) {
+                    Logger.i(this, "[InApp] Content of '${summary.name}' loaded too late, not showing it")
+                    return@fetchInAppMessagePayload
+                }
+                preloadPayloadAndShow(merged, origin, checkShowDelay = true)
+            },
+            onFailure = { error ->
+                if (!finishLoad()) return@fetchInAppMessagePayload
+                Logger.e(this, "[InApp] Loading payload for '${summary.id}' failed: ${error.results.message}")
+            }
+        )
+    }
+
+    private fun isShowRequestTooOld(origin: InAppMessageShowRequest): Boolean =
+        origin.requestedAt + MAX_PAYLOAD_SHOW_DELAY < System.currentTimeMillis()
+
+    private fun showNextCandidate(origin: InAppMessageShowRequest) {
+        if (presenter.isPresenting()) return
+        if (isShowRequestTooOld(origin)) {
+            Logger.i(this, "[InApp] Show request ${origin.eventType} is too old to pick next message")
+            return
+        }
+        val next = findMessagesByFilter(
+            origin.eventType,
+            origin.properties,
+            origin.eventTimestamp
+        ).randomOrNull() ?: return
+        preloadAndShow(next, origin)
+    }
+
+    /**
+     * @param checkShowDelay drops the message when its show request got older than [MAX_PAYLOAD_SHOW_DELAY]
+     * while its content and resources were loading on demand.
+     */
+    private fun preloadPayloadAndShow(
+        message: InAppMessage,
+        origin: InAppMessageShowRequest,
+        checkShowDelay: Boolean = false
+    ) {
         preloadOnlineResourcesAsync(messages = listOf(message)) { resourcesLoaded ->
             val customerIdsAfterLoad = customerIdsRepository.get().toHashMap()
             if (customerIdsAfterLoad != origin.customerIds) {
-                "Another customer login while resource load".let {
-                    trackError(message, it)
-                    ensureOnMainThread {
-                        Exponea.inAppMessageActionCallback.inAppMessageError(message, it, presenter.context)
-                    }
-                }
+                reportStaleCustomerIdentity(message)
+            } else if (checkShowDelay && isShowRequestTooOld(origin)) {
+                Logger.i(this, "[InApp] Resources of '${message.name}' loaded too late, not showing it")
             } else if (resourcesLoaded) {
                 show(message)
             } else {
@@ -683,6 +909,15 @@ internal class InAppMessageManagerImpl(
                         Exponea.inAppMessageActionCallback.inAppMessageError(message, it, presenter.context)
                     }
                 }
+            }
+        }
+    }
+
+    private fun reportStaleCustomerIdentity(message: InAppMessage) {
+        "Another customer login while resource load".let {
+            trackError(message, it)
+            ensureOnMainThread {
+                Exponea.inAppMessageActionCallback.inAppMessageError(message, it, presenter.context)
             }
         }
     }
@@ -713,13 +948,12 @@ internal class InAppMessageManagerImpl(
                 }
                 var imagesLoaded: Boolean? = null
                 var fontsLoaded: Boolean? = null
-                val imageUrls = loadImageUrls(messages)
-                drawableCache.preload(imageUrls) { loaded ->
+                val resourceUrls = collectResourceUrls(messages)
+                drawableCache.preload(resourceUrls.images.toList()) { loaded ->
                     imagesLoaded = loaded
                     fontsLoaded?.let { singleInvokeCallback.invoke(loaded && it) }
                 }
-                val fontUrls = loadFontUrls(messages)
-                fontCache.preload(fontUrls) { loaded ->
+                fontCache.preload(resourceUrls.fonts.toList()) { loaded ->
                     fontsLoaded = loaded
                     imagesLoaded?.let { singleInvokeCallback.invoke(loaded && it) }
                 }
@@ -761,7 +995,12 @@ internal class InAppMessageManagerImpl(
 
     override fun clear() {
         Logger.d(this, "[InApp] Clearing all data")
+        // A reload still running finishes for its callers, but new reloads must not join it
+        synchronized(runningReloadLock) { runningReload = null }
         etagStore.clearAll()
+        clearPayloadCaches()
+        // A payload request still running is dropped as stale, it must not block messages of the next customer
+        payloadLoad.set(null)
         inAppMessagesCache.clear()
         displayStateRepository.clear()
         clearPendingShowRequests()

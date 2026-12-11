@@ -8,7 +8,6 @@ import com.exponea.sdk.repository.DrawableCacheImpl
 import com.exponea.sdk.repository.FontCache
 import com.exponea.sdk.repository.FontCacheImpl
 import com.exponea.sdk.repository.SimpleFileCache.Companion.DOWNLOAD_TIMEOUT_SECONDS
-import java.util.Collections
 import java.util.LinkedHashSet
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -34,6 +33,19 @@ import org.jsoup.select.NodeTraversor
  * - ensures compatibility of action buttons
  */
 public class HtmlNormalizer {
+
+    /**
+     * Online resources required to render an HTML payload from the local cache.
+     *
+     * This is intentionally produced by the same traversal that normalization
+     * uses, so an eager preloader cannot fall out of sync with URL rewriting.
+     */
+    internal data class ResourceUrls(
+        val images: Set<String> = emptySet(),
+        val fonts: Set<String> = emptySet(),
+        /** [images] without URLs found only in `srcset`, as reported by [collectImages]. */
+        val imagesWithoutSrcset: Set<String> = images
+    )
 
     private val imageCache: DrawableCache
     private val fontCache: FontCache
@@ -178,6 +190,17 @@ public class HtmlNormalizer {
                 actionInfo.actionType == HtmlActionType.CLOSE
             } ?: false
         }
+    }
+
+    /**
+     * Collects all remote resources which [normalize] would make available
+     * offline. This does not modify the parsed document.
+     */
+    internal fun collectResourceUrls(): ResourceUrls {
+        if (document == null) return ResourceUrls()
+        val visitor = NormalizationVisitor(collectResources = true, normalizeHtml = false)
+        NodeTraversor.filter(visitor, document)
+        return ResourceUrls(visitor.imageUrls, visitor.fontUrls, visitor.imageUrlsWithoutSrcset)
     }
 
     private fun exportHtml(): String {
@@ -615,67 +638,11 @@ public class HtmlNormalizer {
     }
 
     fun collectImages(): Collection<String> {
-        if (document == null) {
-            return Collections.emptyList()
-        }
-        val onlineUrls = ArrayList<String>()
-        // images
-        val images = document.select("img")
-        for (imgEl in images) {
-            val imageUrl = imgEl.attr("src")
-            if (imageUrl.isNotBlank() && !isOfflineResourceUri(imageUrl)) {
-                onlineUrls.add(imageUrl)
-            }
-        }
-        // style tags
-        val styleTags = document.select("style")
-        for (styleTag in styleTags) {
-            val styleSource = styleTag.data()
-            val onlineSources = collectOnlineUrlStatements(styleSource)
-            val imageOnlineSources = onlineSources.filter { it.resourceType == CssResourceType.IMAGE }
-            onlineUrls.addAll(imageOnlineSources.map { it.url }.filter { it.isNotBlank() })
-        }
-        // style attributes
-        val styledEls = document.select("[style]")
-        for (styledEl in styledEls) {
-            val styleAttrSource = styledEl.attr("style")
-            if (styleAttrSource.isNullOrBlank()) {
-                continue
-            }
-            val onlineSources = collectOnlineUrlStatements(styleAttrSource)
-            val imageOnlineSources = onlineSources.filter { it.resourceType == CssResourceType.IMAGE }
-            onlineUrls.addAll(imageOnlineSources.map { it.url }.filter { it.isNotBlank() })
-        }
-        // end
-        return onlineUrls
+        return collectResourceUrls().imagesWithoutSrcset
     }
 
     fun collectFonts(): Collection<String> {
-        if (document == null) {
-            return Collections.emptyList()
-        }
-        val onlineUrls = ArrayList<String>()
-        // style tags
-        val styleTags = document.select("style")
-        for (styleTag in styleTags) {
-            val styleSource = styleTag.data()
-            val onlineSources = collectOnlineUrlStatements(styleSource)
-            val fontOnlineSources = onlineSources.filter { it.resourceType == CssResourceType.FONT }
-            onlineUrls.addAll(fontOnlineSources.map { it.url }.filter { it.isNotBlank() })
-        }
-        // style attributes
-        val styledEls = document.select("[style]")
-        for (styledEl in styledEls) {
-            val styleAttrSource = styledEl.attr("style")
-            if (styleAttrSource.isNullOrBlank()) {
-                continue
-            }
-            val onlineSources = collectOnlineUrlStatements(styleAttrSource)
-            val fontOnlineSources = onlineSources.filter { it.resourceType == CssResourceType.FONT }
-            onlineUrls.addAll(fontOnlineSources.map { it.url }.filter { it.isNotBlank() })
-        }
-        // end
-        return onlineUrls
+        return collectResourceUrls().fonts
     }
 
     /**
@@ -706,7 +673,8 @@ public class HtmlNormalizer {
     )
 
     private inner class NormalizationVisitor(
-        private val makeResourcesOffline: Boolean
+        private val collectResources: Boolean,
+        private val normalizeHtml: Boolean = true
     ) : NodeFilter {
         val closeButtonElements: MutableList<Element> = mutableListOf()
         val dataLinkElements: MutableList<Element> = mutableListOf()
@@ -715,6 +683,7 @@ public class HtmlNormalizer {
         val styleTagElements: MutableList<Element> = mutableListOf()
         val styleAttrElements: MutableList<Element> = mutableListOf()
         val imageUrls: MutableSet<String> = mutableSetOf()
+        val imageUrlsWithoutSrcset: MutableSet<String> = mutableSetOf()
         val fontUrls: MutableSet<String> = mutableSetOf()
         val styleTagOnlineStatements: MutableMap<Element, List<CssOnlineUrl>> = mutableMapOf()
         val styleAttrOnlineStatements: MutableMap<Element, List<CssOnlineUrl>> = mutableMapOf()
@@ -724,31 +693,38 @@ public class HtmlNormalizer {
             if (node !is Element) return NodeFilter.FilterResult.CONTINUE
             val tagName = node.normalName()
 
+            // Collect-only mode skips what normalization removes, so both see the same tree
+            val dropElement = if (normalizeHtml) {
+                NodeFilter.FilterResult.REMOVE
+            } else {
+                NodeFilter.FilterResult.SKIP_ENTIRELY
+            }
             when (tagName) {
-                "script", "title", "iframe", "link" -> return NodeFilter.FilterResult.REMOVE
-                "meta" -> if (!node.attr("name").equals("viewport", ignoreCase = true))
-                    return NodeFilter.FilterResult.REMOVE
+                "script", "title", "iframe", "link" -> return dropElement
+                "meta" -> if (!node.attr("name").equals("viewport", ignoreCase = true)) return dropElement
             }
-
-            if (tagName != "a") node.removeAttr(HREF_ATTR)
-            val attributesToRemove = mutableListOf<String>()
-            for (attribute in node.attributes()) {
-                val key = attribute.key
-                val keyNormalized = key.lowercase()
-                if (ANCHOR_LINK_ATTRIBUTES_SET.contains(keyNormalized) ||
-                    INLINE_SCRIPT_ATTRIBUTES.contains(keyNormalized)
-                ) {
-                    attributesToRemove.add(key)
+            if (normalizeHtml) {
+                if (tagName != "a") node.removeAttr(HREF_ATTR)
+                val attributesToRemove = mutableListOf<String>()
+                for (attribute in node.attributes()) {
+                    val key = attribute.key
+                    val keyNormalized = key.lowercase()
+                    if (ANCHOR_LINK_ATTRIBUTES_SET.contains(keyNormalized) ||
+                        INLINE_SCRIPT_ATTRIBUTES.contains(keyNormalized)
+                    ) {
+                        attributesToRemove.add(key)
+                    }
                 }
+                attributesToRemove.forEach { node.removeAttr(it) }
             }
-            attributesToRemove.forEach { node.removeAttr(it) }
 
-            if (makeResourcesOffline) {
+            if (collectResources) {
                 if (tagName == "img") {
                     imgElements.add(node)
                     val imageUrl = node.attr("src")
                     if (imageUrl.isNotEmpty() && !isOfflineResourceUri(imageUrl)) {
                         imageUrls.add(imageUrl)
+                        imageUrlsWithoutSrcset.add(imageUrl)
                     }
                     collectSrcsetUrls(node)
                 }
@@ -806,7 +782,10 @@ public class HtmlNormalizer {
             for (statement in statements) {
                 when (statement.resourceType) {
                     CssResourceType.FONT -> fontUrls.add(statement.url)
-                    CssResourceType.IMAGE -> imageUrls.add(statement.url)
+                    CssResourceType.IMAGE -> {
+                        imageUrls.add(statement.url)
+                        imageUrlsWithoutSrcset.add(statement.url)
+                    }
                 }
             }
         }

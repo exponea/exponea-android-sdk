@@ -103,7 +103,9 @@ object TelemetryUtility {
             "manualSessionAutoClose"
                 to formatConfigurationProperty(ExponeaConfiguration::manualSessionAutoClose),
             "applicationId"
-                to formatConfigurationProperty(ExponeaConfiguration::applicationId)
+                to formatConfigurationProperty(ExponeaConfiguration::applicationId),
+            "inAppMessagesOfflineEnabled"
+                to formatConfigurationProperty(ExponeaConfiguration::inAppMessagesOfflineEnabled)
         )
         configuration.integrationConfig.let {
             if (it is ProjectConfig) {

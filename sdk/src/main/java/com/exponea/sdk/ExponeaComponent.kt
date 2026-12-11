@@ -328,9 +328,10 @@ internal class ExponeaComponent(
         deviceInitiatedRepository.set(false)
         campaignRepository.clear()
         mobileBundleLoader.clear()
-        inAppMessageManager.clear()
         uniqueIdentifierRepository.clear()
         customerIdsRepository.clear()
+        // After customer is cleared, so in-app messages fetch that is still running cannot store its result again
+        inAppMessageManager.clear()
         authTokenRepository.clear()
         runtimeInAppContentBlockController.onAnonymized()
         inAppContentBlockManager.clearAll()

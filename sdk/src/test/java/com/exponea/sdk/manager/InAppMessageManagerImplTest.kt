@@ -325,13 +325,24 @@ internal class InAppMessageManagerImplTest {
             dateFilter = DateFilter(true, null, (currentTimeSeconds() - 1).toInt())
         )
         val valid = InAppMessageTest.buildInAppMessageWithRichstyle(id = "valid")
+        val etag = "\"in-app-etag\""
         every { messagesCache.get() } returns listOf(expired, valid)
         every { messagesCache.getTimestamp() } returns 1L
         every {
             fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
         } answers {
-            arg<() -> Unit>(3).invoke()
+            if (arg<String?>(2) == null) {
+                // 304 is accepted only for ETag that was stored with cached messages
+                arg<((String?) -> Unit)>(4).invoke(etag)
+                arg<(Result<ArrayList<InAppMessage>>) -> Unit>(5).invoke(Result(true, arrayListOf()))
+            } else {
+                arg<() -> Unit>(3).invoke()
+            }
         }
+
+        manager.reload()
+        idleThreads()
+        verify(exactly = 0) { messagesCache.set(listOf(valid)) }
 
         manager.reload()
         idleThreads()
@@ -379,6 +390,174 @@ internal class InAppMessageManagerImplTest {
 
         assertEquals(2, requestCount)
         verify(exactly = 2) { messagesCache.set(messages) }
+    }
+
+    /**
+     * Fetch manager answers as server with ETag support (same order of callbacks as FetchManagerImpl),
+     * messages cache keeps what was set and customer is identified by `registered` ID.
+     */
+    private inner class EtagServerScenario {
+        val serverEtags = hashMapOf<String, String?>("A" to "\"etag-A\"", "B" to "\"etag-B\"")
+        var sendEtagHeaderWithNotModified = true
+        /** ETag that server sends with next 304 response for customer instead of validated one */
+        val renewedEtags = hashMapOf<String, String>()
+        /** Count of next requests that are answered with ETag header and failure */
+        var failingResponses = 0
+        var currentCustomer = "A"
+        var cachedMessages: List<InAppMessage>? = null
+        /** Customer and ETag of every request */
+        val requests = mutableListOf<Pair<String, String?>>()
+        /** Runs when request is received, before server answers it */
+        var onRequest: ((customer: String, sentEtag: String?) -> Unit)? = null
+
+        init {
+            every { messagesCache.set(any()) } answers { cachedMessages = firstArg() }
+            every { messagesCache.get() } answers { cachedMessages ?: emptyList() }
+            every { messagesCache.getTimestamp() } answers { if (cachedMessages == null) 0L else 1L }
+            every { customerIdsRepository.get() } answers {
+                CustomerIds(cookie = "mock-cookie").withId("registered", currentCustomer)
+            }
+            every {
+                fetchManager.fetchInAppMessages(any<ProjectConfig>(), any(), any(), any(), any(), any(), any())
+            } answers {
+                val customer = arg<CustomerIds>(1).toHashMap()["registered"]!!
+                val sentEtag = arg<String?>(2)
+                requests.add(customer to sentEtag)
+                onRequest?.invoke(customer, sentEtag)
+                val serverEtag = serverEtags[customer]
+                if (failingResponses > 0) {
+                    failingResponses--
+                    arg<((String?) -> Unit)>(4).invoke(serverEtag)
+                    arg<(Result<FetchError>) -> Unit>(6).invoke(Result(false, FetchError(null, "error")))
+                } else if (sentEtag != null && sentEtag == serverEtag) {
+                    val renewedEtag = renewedEtags.remove(customer)?.also { serverEtags[customer] = it }
+                    if (sendEtagHeaderWithNotModified) {
+                        arg<((String?) -> Unit)>(4).invoke(renewedEtag ?: serverEtag)
+                    }
+                    arg<() -> Unit>(3).invoke()
+                } else {
+                    arg<((String?) -> Unit)>(4).invoke(serverEtag)
+                    val message = InAppMessageTest.buildInAppMessageWithRichstyle(id = "message-$customer")
+                    arg<(Result<ArrayList<InAppMessage>>) -> Unit>(5).invoke(Result(true, arrayListOf(message)))
+                }
+            }
+        }
+
+        fun reloadAs(customer: String): kotlin.Result<Unit>? {
+            currentCustomer = customer
+            var result: kotlin.Result<Unit>? = null
+            manager.reload { result = it }
+            return result
+        }
+
+        fun cachedMessageIds() = cachedMessages?.map { it.id }
+    }
+
+    @Test
+    fun `should not use cached messages of another customer for 304 response`() {
+        val scenario = EtagServerScenario()
+        assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true))
+        assertThat(scenario.reloadAs("B")?.isSuccess, equalTo(true))
+        assertThat(scenario.cachedMessageIds(), equalTo(listOf("message-B")))
+
+        assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true))
+
+        assertThat(scenario.requests, equalTo(listOf<Pair<String, String?>>("A" to null, "B" to null, "A" to null)))
+        assertThat(scenario.cachedMessageIds(), equalTo(listOf("message-A")))
+    }
+
+    @Test
+    fun `should not keep etag of response ignored for changed customer`() {
+        val scenario = EtagServerScenario()
+        assertThat(scenario.reloadAs("B")?.isSuccess, equalTo(true))
+        // customer is changed while fetch for A is running
+        scenario.onRequest = { _, _ -> scenario.currentCustomer = "B" }
+        assertThat(scenario.reloadAs("A")?.isFailure, equalTo(true))
+        scenario.onRequest = null
+        assertThat(scenario.cachedMessageIds(), equalTo(listOf("message-B")))
+
+        assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true))
+
+        assertThat(scenario.requests, equalTo(listOf<Pair<String, String?>>("B" to null, "A" to null, "A" to null)))
+        assertThat(scenario.cachedMessageIds(), equalTo(listOf("message-A")))
+    }
+
+    @Test
+    fun `should not use 304 response if cache was written for another customer meanwhile`() {
+        val scenario = EtagServerScenario()
+        assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true))
+        // customer B is identified and loaded while revalidation for A is running, then customer is A again
+        scenario.onRequest = { _, _ ->
+            scenario.onRequest = null
+            assertThat(scenario.reloadAs("B")?.isSuccess, equalTo(true))
+            scenario.currentCustomer = "A"
+        }
+
+        assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true))
+
+        assertThat(
+            scenario.requests,
+            equalTo(listOf<Pair<String, String?>>("A" to null, "A" to "\"etag-A\"", "B" to null, "A" to null))
+        )
+        assertThat(scenario.cachedMessageIds(), equalTo(listOf("message-A")))
+    }
+
+    @Test
+    fun `should keep stored etag for 304 response without etag header`() {
+        val scenario = EtagServerScenario()
+        scenario.sendEtagHeaderWithNotModified = false
+
+        repeat(3) { assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true)) }
+
+        assertThat(
+            scenario.requests,
+            equalTo(listOf<Pair<String, String?>>("A" to null, "A" to "\"etag-A\"", "A" to "\"etag-A\""))
+        )
+        assertThat(scenario.cachedMessageIds(), equalTo(listOf("message-A")))
+    }
+
+    @Test
+    fun `should remove stored etag for response without etag header`() {
+        val scenario = EtagServerScenario()
+        assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true))
+        scenario.serverEtags["A"] = null
+
+        repeat(2) { assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true)) }
+
+        assertThat(
+            scenario.requests,
+            equalTo(listOf<Pair<String, String?>>("A" to null, "A" to "\"etag-A\"", "A" to null))
+        )
+    }
+
+    @Test
+    fun `should store changed etag of 304 response`() {
+        val scenario = EtagServerScenario()
+        assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true))
+        scenario.renewedEtags["A"] = "\"etag-A2\""
+
+        repeat(2) { assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true)) }
+
+        assertThat(
+            scenario.requests,
+            equalTo(listOf<Pair<String, String?>>("A" to null, "A" to "\"etag-A\"", "A" to "\"etag-A2\""))
+        )
+        assertThat(scenario.cachedMessageIds(), equalTo(listOf("message-A")))
+    }
+
+    @Test
+    fun `should not store etag of failed response`() {
+        val scenario = EtagServerScenario()
+        scenario.failingResponses = 1
+
+        // first reload succeeds by retry of failed request
+        repeat(2) { assertThat(scenario.reloadAs("A")?.isSuccess, equalTo(true)) }
+
+        assertThat(
+            scenario.requests,
+            equalTo(listOf<Pair<String, String?>>("A" to null, "A" to null, "A" to "\"etag-A\""))
+        )
+        assertThat(scenario.cachedMessageIds(), equalTo(listOf("message-A")))
     }
 
     @Test

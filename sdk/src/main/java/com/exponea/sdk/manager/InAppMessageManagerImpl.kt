@@ -98,6 +98,12 @@ internal class InAppMessageManagerImpl(
 
     private var sessionStartDate = Date()
 
+    /**
+     * Guards messages cache together with ETag store. There is only one cache for all customers,
+     * so store has to keep only ETag of messages that are in cache.
+     */
+    private val cachedMessagesLock = Any()
+
     override fun reload(callback: ((Result<Unit>) -> Unit)?) {
         reload(
             customerIdsRepository.get().toHashMap(),
@@ -182,6 +188,8 @@ internal class InAppMessageManagerImpl(
         val integrationConfig = integrationConfigFactory.integrationConfig
         val cacheKey = buildCustomerIdsCacheKey(customerIdsForFetch.toHashMap())
         val storedEtag = etagStore.retrieve(cacheKey)
+        // ETag of response is stored only together with its messages; 304 without ETag header keeps the sent one
+        var responseEtag = storedEtag
         fun handleLoadedMessages(result: com.exponea.sdk.models.Result<ArrayList<InAppMessage>>) {
             if (Exponea.isStopped) {
                 Logger.e(this, "In-app fetch failed, SDK is stopping")
@@ -190,12 +198,23 @@ internal class InAppMessageManagerImpl(
                 return
             }
             trackTelemetry(result)
-            if (areCustomerIdsActual(customerIds)) {
-                val cachedMessages = result.results.filterNot(::isPermanentlyExpired)
-                // The catalog carries no payload revision, so payloads and eligibility
-                // are re-fetched lazily after every catalog load.
-                clearPayloadCaches()
-                inAppMessagesCache.set(cachedMessages)
+            val cachedMessages = result.results.filterNot(::isPermanentlyExpired)
+            val isStored = synchronized(cachedMessagesLock) {
+                // checked under the lock, result of a previous customer cannot overwrite messages stored meanwhile
+                if (areCustomerIdsActual(customerIds)) {
+                    // The catalog carries no payload revision, so payloads and eligibility
+                    // are re-fetched lazily after every catalog load.
+                    clearPayloadCaches()
+                    inAppMessagesCache.set(cachedMessages)
+                    // ETags of other customers do not describe cached messages anymore
+                    etagStore.clearAll()
+                    responseEtag?.let { etagStore.store(it, cacheKey) }
+                    true
+                } else {
+                    false
+                }
+            }
+            if (isStored) {
                 Logger.d(this, "[InApp] In-app messages preloaded successfully")
                 preloadOnlineResourcesAsync(messages = cachedMessages.filter(::isCurrentlyPreloadable))
                 preloadFinished()
@@ -235,12 +254,21 @@ internal class InAppMessageManagerImpl(
             }
         }
         fun handleNotModified() {
-            if (inAppMessagesCache.getTimestamp() > 0L) {
+            val cachedMessages = synchronized(cachedMessagesLock) {
+                // cache may have been written for another customer while this request was running
+                val isCacheForSentEtag = storedEtag != null && etagStore.retrieve(cacheKey) == storedEtag
+                if (isCacheForSentEtag && inAppMessagesCache.getTimestamp() > 0L) {
+                    ArrayList(inAppMessagesCache.get())
+                } else {
+                    etagStore.remove(cacheKey)
+                    null
+                }
+            }
+            if (cachedMessages != null) {
                 Logger.d(this, "[InApp] 304 Not Modified - using cached in-app messages")
-                handleLoadedMessages(com.exponea.sdk.models.Result(true, ArrayList(inAppMessagesCache.get())))
+                handleLoadedMessages(com.exponea.sdk.models.Result(true, cachedMessages))
             } else {
-                Logger.d(this, "[InApp] 304 Not Modified but in-app messages cache is missing")
-                etagStore.remove(cacheKey)
+                Logger.d(this, "[InApp] 304 Not Modified but in-app messages cache is missing or not actual")
                 handleFetchFailure(
                     com.exponea.sdk.models.Result(
                         false,
@@ -254,13 +282,7 @@ internal class InAppMessageManagerImpl(
             customerIds = customerIdsForFetch,
             etag = storedEtag,
             onNotModified = { completeOnException(::handleNotModified) },
-            onEtagHeader = { etag ->
-                if (etag == null) {
-                    etagStore.remove(cacheKey)
-                } else {
-                    etagStore.store(etag, cacheKey)
-                }
-            },
+            onEtagHeader = { etag -> responseEtag = etag },
             onSuccess = { completeOnException { handleLoadedMessages(it) } },
             onFailure = { completeOnException { handleFetchFailure(it) } },
             // Offline mode needs message content in the persisted cache, the catalog has none
@@ -997,11 +1019,13 @@ internal class InAppMessageManagerImpl(
         Logger.d(this, "[InApp] Clearing all data")
         // A reload still running finishes for its callers, but new reloads must not join it
         synchronized(runningReloadLock) { runningReload = null }
-        etagStore.clearAll()
         clearPayloadCaches()
         // A payload request still running is dropped as stale, it must not block messages of the next customer
         payloadLoad.set(null)
-        inAppMessagesCache.clear()
+        synchronized(cachedMessagesLock) {
+            etagStore.clearAll()
+            inAppMessagesCache.clear()
+        }
         displayStateRepository.clear()
         clearPendingShowRequests()
     }

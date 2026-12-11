@@ -35,11 +35,13 @@ import com.exponea.sdk.util.TokenType
 import com.exponea.sdk.util.adjustUrl
 import com.exponea.sdk.util.getAppVersion
 import java.io.File
-import java.io.IOException
-import java.net.URL
 import java.util.Random
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlin.math.max
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Handles data in scope of Push notifications integration (currently FCM and HMS services).
@@ -58,6 +60,19 @@ internal open class FcmManagerImpl(
         // Refresh the notification_state event at least once every 30 days, even when the push
         // token has not changed (applies to ON_TOKEN_CHANGE frequency only).
         internal const val NOTIFICATION_STATE_REFRESH_THRESHOLD: Long = 30L * 24 * 60 * 60 * 1000
+
+        // Largest big picture the framework shows (R.dimen.notification_big_picture_max_width/height).
+        private const val BIG_PICTURE_MAX_WIDTH_DP = 416f
+        private const val BIG_PICTURE_MAX_HEIGHT_DP = 284f
+
+        // No time limits, same as the previous URL.openStream() download (OkHttp defaults to 10 s).
+        // Before the SDK is initialized TimeLimitedFcmManagerImpl limits the whole download to 5 s.
+        private val pushImageHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(0, TimeUnit.MILLISECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .build()
+        }
     }
 
     private val application = context.applicationContext
@@ -593,14 +608,52 @@ internal open class FcmManagerImpl(
 
     protected open fun getBitmapFromUrl(url: String): Bitmap? {
         var bmp: Bitmap? = null
+        // Worker thread keeps the network call off the caller thread, which may be the main thread.
         thread {
-            try {
-                val input = URL(url).openStream()
-                bmp = BitmapFactory.decodeStream(input)
-            } catch (e: IOException) {
-                e.printStackTrace()
+            bmp = try {
+                downloadImage(url)?.let { decodeForBigPicture(it) }
+            } catch (e: Throwable) {
+                // Includes OutOfMemoryError: a push image must never crash the host app,
+                // the notification is shown without it.
+                Logger.e(this, "Push notification image could not be loaded", e)
+                null
             }
         }.join()
         return bmp
+    }
+
+    private fun downloadImage(url: String): ByteArray? {
+        pushImageHttpClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                Logger.w(this, "Push notification image download failed with HTTP ${response.code}")
+                return null
+            }
+            return response.body?.bytes()
+        }
+    }
+
+    /**
+     * Decodes the image with the largest power-of-two sampling that still keeps it at least as large as
+     * the notification big picture, so a large image is never decoded in full resolution.
+     * The framework scales the bitmap to the exact big picture size afterwards.
+     */
+    private fun decodeForBigPicture(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            Logger.w(this, "Push notification image has unsupported format")
+            return null
+        }
+        val density = application.resources.displayMetrics.density
+        val overFit = max(
+            bounds.outWidth / (BIG_PICTURE_MAX_WIDTH_DP * density),
+            bounds.outHeight / (BIG_PICTURE_MAX_HEIGHT_DP * density)
+        )
+        var sampleSize = 1
+        while (sampleSize * 2 <= overFit) {
+            sampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }
 }

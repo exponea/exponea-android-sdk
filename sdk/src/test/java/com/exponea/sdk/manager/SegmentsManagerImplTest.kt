@@ -34,6 +34,11 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import org.hamcrest.MatcherAssert.assertThat
+import org.hamcrest.Matchers.empty
+import org.hamcrest.Matchers.equalTo
+import org.hamcrest.Matchers.hasSize
+import org.hamcrest.Matchers.notNullValue
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -1187,6 +1192,82 @@ internal class SegmentsManagerImplTest {
         assertEquals("mock-val-for-mock-registered", caughtSegments1?.get(0)?.get("prop"))
         assertEquals("mock-val-for-mock-registered", caughtSegments2?.get(0)?.get("prop"))
         verify(exactly = 1) { fetchManager.fetchSegments(any<ProjectConfig>(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `should answer forced manual fetch with no segments if fetch failed`() {
+        every { fetchManager.fetchSegments(any<ProjectConfig>(), any(), any(), any()) } answers {
+            arg<(Result<FetchError>) -> Unit>(3).invoke(Result(false, FetchError(null, "error")))
+        }
+        var caughtSegments: List<Segment>? = null
+        waitForIt(timeoutMS = 2000) { done ->
+            segmentsManager.fetchSegmentsManually("discovery", true) {
+                caughtSegments = it
+                done()
+            }
+        }
+        assertThat(caughtSegments, notNullValue())
+        assertThat(caughtSegments, empty())
+        assertThat((segmentsManager as SegmentsManagerImpl).manualFetchCallbacks, empty())
+        assertThat((segmentsManager as SegmentsManagerImpl).isManualFetchActive.get(), equalTo(false))
+        verify(exactly = 1) { fetchManager.fetchSegments(any<ProjectConfig>(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `should answer all waiting forced manual fetches with no segments if fetch failed`() {
+        val awaitTime = 5L
+        val fetchProcessBlock = CountDownLatch(1)
+        val fetchReleaseBlock = CountDownLatch(1)
+        val segmentsCallbackBlock1 = CountDownLatch(1)
+        val segmentsCallbackBlock2 = CountDownLatch(1)
+        every { fetchManager.fetchSegments(any<ProjectConfig>(), any(), any(), any()) } answers {
+            fetchProcessBlock.countDown()
+            assertThat(fetchReleaseBlock.await(awaitTime, TimeUnit.SECONDS), equalTo(true))
+            arg<(Result<FetchError>) -> Unit>(3).invoke(Result(false, FetchError(null, "error")))
+        }
+        var caughtSegments1: List<Segment>? = null
+        var caughtSegments2: List<Segment>? = null
+        segmentsManager.fetchSegmentsManually("discovery", true) {
+            caughtSegments1 = it
+            segmentsCallbackBlock1.countDown()
+        }
+        assertThat(fetchProcessBlock.await(awaitTime, TimeUnit.SECONDS), equalTo(true))
+        segmentsManager.fetchSegmentsManually("discovery", true) {
+            caughtSegments2 = it
+            segmentsCallbackBlock2.countDown()
+        }
+        fetchReleaseBlock.countDown()
+        assertThat(segmentsCallbackBlock1.await(awaitTime, TimeUnit.SECONDS), equalTo(true))
+        assertThat(segmentsCallbackBlock2.await(awaitTime, TimeUnit.SECONDS), equalTo(true))
+        assertThat(caughtSegments1, empty())
+        assertThat(caughtSegments2, empty())
+        assertThat((segmentsManager as SegmentsManagerImpl).isManualFetchActive.get(), equalTo(false))
+        verify(exactly = 1) { fetchManager.fetchSegments(any<ProjectConfig>(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `should fetch again after failed forced manual fetch`() {
+        every { fetchManager.fetchSegments(any<ProjectConfig>(), any(), any(), any()) } answers {
+            arg<(Result<FetchError>) -> Unit>(3).invoke(Result(false, FetchError(null, "error")))
+        }
+        waitForIt(timeoutMS = 2000) { done ->
+            segmentsManager.fetchSegmentsManually("discovery", true) { done() }
+        }
+        every { fetchManager.fetchSegments(any<ProjectConfig>(), any(), any(), any()) } answers {
+            arg<(Result<SegmentationCategories>) -> Unit>(2).invoke(Result(
+                true,
+                SegmentTest.buildSingleSegmentWithData(mapOf("prop" to "mock-val-2"))
+            ))
+        }
+        var caughtSegments: List<Segment>? = null
+        waitForIt(timeoutMS = 2000) { done ->
+            segmentsManager.fetchSegmentsManually("discovery", true) {
+                caughtSegments = it
+                done()
+            }
+        }
+        assertThat(caughtSegments, hasSize(1))
+        assertThat(caughtSegments?.get(0)?.get("prop"), equalTo<Any?>("mock-val-2"))
     }
 
     @Test

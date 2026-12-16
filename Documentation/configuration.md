@@ -198,4 +198,6 @@ This page provides an overview of all configuration parameters for the SDK. You 
 * `inAppMessagesOfflineEnabled`
   * If `true`, the SDK loads all in-app messages including their content in one request instead of the mobile bundle catalog, and preloads their images and fonts. Messages can then be shown without network connection once loaded.
   * Downloads more data than the catalog, where content is requested only for a message about to be shown.
+  * The SDK reads the flag when it's initialized. For details, see [Offline in-app messages](https://documentation.bloomreach.com/engagement/docs/android-sdk-in-app-messages#offline-in-app-messages).
+  * Versions before 5.6.0 always behave as if this flag were `true`. For details, see the [Android SDK version update guide](https://documentation.bloomreach.com/engagement/docs/android-sdk-version-update#update-to-version-560-or-higher).
   * Default value: `false`

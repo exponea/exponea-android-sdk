@@ -27,7 +27,21 @@ android {
 }
 ```
 
-There are no changes to the SDK's public API.
+This change doesn't require any code changes in your app.
+
+### In-app messages load from a catalog by default
+
+Starting with version 5.6.0, the SDK loads in-app messages from a catalog by default. The catalog lists every in-app message of the project without content. The SDK requests a message's content only when an event triggers the message.
+
+This changes how the SDK handles in-app messages without a network connection. Earlier versions downloaded all in-app messages targeted at the current customer, with their content, so the SDK could show them offline. Now the SDK shows a catalog message offline only if it already loaded the message's content since the last catalog load. The SDK keeps this content in memory only, so it's lost when the app restarts.
+
+To keep the previous behavior, set `inAppMessagesOfflineEnabled` to `true`:
+
+```kotlin
+configuration.inAppMessagesOfflineEnabled = true
+```
+
+For details, see [Offline in-app messages](https://documentation.bloomreach.com/engagement/docs/android-sdk-in-app-messages#offline-in-app-messages) and [Catalog loading and delivery](https://documentation.bloomreach.com/engagement/docs/android-sdk-in-app-messages#catalog-loading-and-delivery).
 
 ## Update from version 4.x.x to 5.x.x
 

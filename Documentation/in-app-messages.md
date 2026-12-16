@@ -120,6 +120,35 @@ The `trackInAppMessageClose` method will track a 'close' event with the 'interac
 >
 > The behaviour of `trackInAppMessageClick` and `trackInAppMessageClose` may be affected by the tracking consent feature, which in enabled mode requires explicit consent for tracking. Refer to the [Tracking consent for Android SDK](https://documentation.bloomreach.com/engagement/docs/android-sdk-tracking-consent) documentation for details.
 
+## Offline in-app messages
+
+By default, the SDK loads a catalog of in-app messages without content. It requests content only for a message that's about to be shown. To show in-app messages without a network connection, set `inAppMessagesOfflineEnabled` to `true`. The SDK then loads all in-app messages with their content and preloads their images and fonts.
+
+```kotlin
+configuration.inAppMessagesOfflineEnabled = true
+```
+
+The default value is `false`. The SDK reads the flag when it's initialized. For details, see [Configuration for Android SDK](https://documentation.bloomreach.com/engagement/docs/android-sdk-configuration).
+
+With the flag on, the SDK works as follows.
+
+Loading and refreshing:
+
+- The SDK loads messages on `identifyCustomer`, on `anonymize`, and on any tracked event when the cache is older than 30 minutes. This is the same as without the flag.
+- Before showing a message, the SDK refreshes a cache that's older than 30 minutes. If the refresh fails, the SDK shows no message for that event.
+- The SDK downloads more data than with the catalog, which requests content only for a message that's about to be shown.
+
+Audience and targeting:
+
+- The server applies the customer filter and A/B test when the SDK loads messages, not when a message is about to be shown. Audience changes take effect at the next load.
+- The SDK evaluates the trigger, date filter, frequency, priority, and delay on the device, as usual.
+
+Showing messages and tracking events:
+
+- The SDK stores show, click, and close events on the device and sends them at the next flush after the connection returns. With `FlushMode.MANUAL`, call `Exponea.flushData()` to send them.
+
+For details about the default behavior, see [Catalog loading and delivery](#catalog-loading-and-delivery).
+
 ## Troubleshooting
 
 This section provides helpful pointers for troubleshooting in-app message issues.
@@ -135,23 +164,17 @@ This section provides helpful pointers for troubleshooting in-app message issues
 
 ### Catalog loading and delivery
 
-The SDK loads the in-app message catalog from the mobile bundle (`bundle-android.json`). Catalog
-entries contain only what is needed to select a message: trigger, date filter, frequency, priority,
-delay and timeout. They have no content.
+> 📘
+>
+> Starting with version 5.6.0, the SDK loads in-app messages from a catalog by default. Earlier versions downloaded all in-app messages with their content, so the SDK could show them offline. Now a catalog message needs a network connection unless the SDK already loaded its content. To keep the previous behavior, set [`inAppMessagesOfflineEnabled`](#offline-in-app-messages) to `true`. For details, see the [Android SDK version update guide](https://documentation.bloomreach.com/engagement/docs/android-sdk-version-update#update-to-version-560-or-higher).
 
-When an event matches a message, the SDK requests its personalized content from the `inappmessages`
-endpoint with the message ID in `message_ids`. The server applies the customer filter and A/B test.
-If it returns no message, the customer is not eligible and the SDK tries the next matching message.
-Fetched content is kept in memory until the next catalog load. A message whose content and resources
-are not ready within 10 seconds of the triggering event is not shown.
+The SDK loads the in-app message catalog from the mobile bundle (`bundle-android.json`). Catalog entries contain only what is needed to select a message: trigger, date filter, frequency, priority, delay and timeout. They have no content. The catalog isn't filtered by audience, so it lists every in-app message of the project.
 
-If the bundle is unreachable or does not provide the catalog, the SDK uses the full fetch
-(`inappmessages?compatibility=3` without `message_ids`), which returns all messages with content.
-The full fetch is also always used when [`inAppMessagesOfflineEnabled`](https://documentation.bloomreach.com/engagement/docs/android-sdk-configuration)
-is enabled.
+When an event matches a message, the SDK requests its personalized content from the `inappmessages` endpoint with the message ID in `message_ids`. The server applies the customer filter and A/B test. If it returns no message, the customer is not eligible and the SDK tries the next matching message. The SDK keeps fetched content in memory only. It drops the content at the next load of in-app messages, on `anonymize`, on `stopIntegration`, and when the app restarts. A message whose content and resources are not ready within 10 seconds of the triggering event is not shown.
 
-Look for `Fetching in-app messages with content` and `is not served to the customer` in the logs when
-diagnosing catalog behavior.
+If the bundle is unreachable or does not provide the catalog, the SDK uses the full fetch (`inappmessages?compatibility=3` without `message_ids`), which returns all messages with content. The full fetch is also always used when [`inAppMessagesOfflineEnabled`](https://documentation.bloomreach.com/engagement/docs/android-sdk-configuration) is enabled.
+
+Look for `Fetching in-app messages with content` and `is not served to the customer` in the logs when diagnosing catalog behavior.
 
 ### In-app message not displayed
 
@@ -162,13 +185,16 @@ When troubleshooting why an in-app message did not display on your device, alway
 - The SDK requests in-app messages from the {user.mkg} platform any time one of the following occurs:
   - `Exponea.identifyCustomer` is called
   - `Exponea.anonymize` is called
-  - Any event (except push notification clicked or opened, or session ends) is tracked **and** the in-app messages cache is older then 30 minutes
-- The SDK should subsequently receive a response from the {user.mkg} platform containing all available in-app messages targeted at the current customer. The SDK preload these messages in a local cache.
+  - Any event (except push notification delivered or opened, or session end) is tracked **and** the in-app messages cache is older than 30 minutes
+- The SDK then receives a response from the {user.mkg} platform and stores the messages in a local cache:
+  - By default, the response is the [catalog](#catalog-loading-and-delivery): all in-app messages of the project, without content. The SDK requests a message's content when an event matches the message.
+  - If [`inAppMessagesOfflineEnabled`](#offline-in-app-messages) is `true` or the catalog isn't available, the response contains all in-app messages targeted at the current customer, with their content. The SDK preloads these messages.
 - If you create or modify an in-app message in {user.mkg}, typically any changes you made are reflected in the SDK after 30 minutes due to the in-app messages being cached. Call `Exponea.identifyCustomer` or `Exponea.anonymize` to trigger reloading so changes are reflected immediately.
 - Analyze the [log messages](#log-messages) (especially examples 2-5) to determine whether the SDK is requesting and receiving in-app messages and your message was preloaded.
 - If the SDK is requesting and receiving in-app messages but your message is not preloaded:
   - The local cache may be outdated. Wait for or trigger the next preload.
-  - The current customer may not match the audience targeted by the in-app message. Verify the message's audience in {user.mkg}.
+  - With the full fetch, the current customer may not match the audience targeted by the in-app message. Verify the message's audience in {user.mkg}.
+- By default, the SDK checks the audience when the message is about to be shown, not when it preloads the catalog. A message can be in the catalog and still not be served. If the current customer doesn't match the audience, the SDK logs `is not served to the customer`. Verify the message's audience in {user.mkg}.
 
 > ❗️
 >
@@ -188,9 +214,13 @@ If your app is successfully requesting and receiving in-app messages but they ar
 
 - In-app messages configured to show on `App load` are displayed when a `session_start` event is tracked. If you close and quickly reopen the app, it's possible that the session did not time out and the message won't be displayed. If you use manual session tracking, the message won't be displayed unless you track a `session_start` event yourself.
 
-- An in-app message can only be displayed if it is loaded, including its images. If the message is not yet fully loaded, the SDK registers a request-to-show for that message so it will be displayed once it is fully loaded. The request-to-show has a timeout of 3 seconds. This means that in case of unpredicted behavior, such as image loading taking too long, the message may not be displayed directly.
+- When an event triggers a reload of in-app messages (for example, because the cache is older than 30 minutes), the reload must finish within 3 seconds of the event. Otherwise, the SDK doesn't show a message for that event. This applies to both the catalog and the full fetch.
+- An in-app message can only be displayed if it's loaded, including its images. How the SDK gets the content depends on the `inAppMessagesOfflineEnabled` flag:
+  - By default, the SDK requests the content when an event triggers the message. The content and its resources must be ready within 10 seconds. Otherwise, the SDK doesn't show the message.
+  - With the flag on, the content comes from the device cache. The SDK downloads images and fonts that aren't cached yet when it shows the message. Offline, they must already be cached.
+  - With the flag on and the device offline, the SDK shows nothing once the cache is older than 30 minutes. For details, see [Offline in-app messages](#offline-in-app-messages).
 
-- If in-app message loading hits the timeout of 3 seconds, the message will be displayed the next time its trigger event is tracked. For example, if a `session_start` event triggers an in-app message but loading that message times out, it will not be displayed directly. However, once loaded, it will display the next time a `session_start` event is tracked.
+- If the message isn't loaded in time, the SDK doesn't show it directly. Once loaded, the SDK displays it the next time its trigger event is tracked. For example, if a `session_start` event triggers an in-app message but loading that message times out, the message displays the next time a `session_start` event is tracked.
 
 - Image downloads are limited to 10 seconds per image. If an in-app message contains a large image that cannot be downloaded within this time limit, the in-app message will not be displayed. For an HTML in-app message that contains multiple images, this restriction applies per image, but failure of any image download will prevent this HTML in-app message from being displayed.
 
@@ -238,7 +268,7 @@ Let's look at an example of how the logs may look when displaying an in-app mess
 7. ```
    Picking in-app message for eventType {eventType}. {X} messages available: [{message1 name}, {message2 name}, ...].
    ```
-   This log message includes a list of **all** in-app messages received from the server and preloaded in the local cache. If you don't see your message here, it may not have been available yet the last time the SDK requested in-app messages. If you have confirmed the message was available when the last preload occurred, the current user may not match the audience targeted by the in-app message. Check the in-app message set up in {user.mkg}. 
+   This log message lists **all** in-app messages in the local cache. With the catalog, that's all in-app messages of the project. With the full fetch, it's the messages targeted at the current customer. If your message isn't listed, it may not have been available when the SDK last requested in-app messages. With the full fetch, the current customer may also not match the message's audience, even if the message was available at the last preload. Check the in-app message set up in {user.mkg}.
 8. ```
    Message '{message name}' failed event filter. Message filter: {"event_type":"session_start","filter":[]} Event type: payment properties: {price=2011.1, product_title=Item #1} timestamp: 1.59921557821E9
    ```

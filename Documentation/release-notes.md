@@ -13,7 +13,24 @@ content:
 >
 > Refer to the [Android SDK version update guide](https://documentation.bloomreach.com/engagement/docs/android-sdk-version-update) for details on updating to the next major version.
 
-## Release Notes
+## Release Notes for 5.6.0
+#### December 15, 2026
+* Changed:
+  * Raises the minimum supported Android version to 7.0 (API level 24). For details, see the [version update guide](https://documentation.bloomreach.com/engagement/docs/android-sdk-version-update#update-to-version-560-or-higher).
+  * Loads in-app messages from a catalog without content and requests a message's content only when the SDK is about to show it, which reduces downloaded data.
+  * Returns a cached App Inbox message from `fetchAppInboxItem` without a network request, including when the device is offline.
+  * Stops exporting the push notification tracking activities, so other apps can no longer start them.
+* Added:
+  * Adds the `inAppMessagesOfflineEnabled` configuration parameter, which loads all in-app messages with their content in advance so the SDK can show them without a network connection.
+  * Adds a guide to re-initializing the SDK after GDPR consent revocation. Also documents that `stopIntegration()` deletes events it fails to send.
+* Fixed:
+  * Fixes app crashes when Android stops the WebView renderer. The fix applies only if your app doesn't replace the `WebViewClient` of WebViews that the SDK creates. For details, see [In-app content block disappears or the app closes when the WebView renderer stops](https://documentation.bloomreach.com/engagement/docs/android-sdk-in-app-content-blocks#in-app-content-block-disappears-or-the-app-closes-when-the-webview-renderer-stops).
+  * Fixes in-app messages of another customer being shown after switching customers.
+  * Fixes custom fonts not loading in HTML in-app messages, in-app content blocks, and App Inbox messages.
+  * Fixes carousel in-app content blocks flashing when scrolling from the last block to the first one.
+  * Fixes possible crashes caused by large push notification images. The SDK now downsamples them to the notification size.
+
+
 ## Release Notes for 5.5.0
 #### November 13, 2026
 * Added:
